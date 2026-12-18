@@ -54,7 +54,7 @@
     <button id="tManual">+ Manual entry</button>
     <button id="tReview" class="ai-btn hidden">✨ Pre-bill review</button>
     <a id="tCsv" class="button ghost" href="#">Export CSV</a>
-    <button class="ghost" onclick="showTab('settings');setTimeout(()=>document.getElementById('expCard')?.scrollIntoView({behavior:'smooth'}),400)">More exports…</button>
+    <button class="ghost" id="tMoreExports">More exports…</button>
   </div>
   <div id="tSummary" class="summary"></div>
   <div id="tReviewOut" class="card review hidden"></div>
@@ -125,7 +125,7 @@
     and confirm it satisfies your professional-responsibility obligations (confidentiality, competence, client consent where required).
     Set <code>AI_POLICY_ACK=no-training-confirmed</code> only after you have done this. PointOne logs each AI call (feature, provider, size), never its content.
     AI output is a draft: the attorney reviews every entry before it is saved or billed.</p>
-    <div class="actions"><button onclick="this.closest('dialog').close()">Close</button></div>
+    <div class="actions"><button data-close-dialog>Close</button></div>
   </div>
 </dialog>
 

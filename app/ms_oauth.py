@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import db
+from . import crypto, db
 
 log = logging.getLogger("ms_oauth")
 SCOPE = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
@@ -97,7 +97,7 @@ def _save(t: dict) -> None:
         _token["access"] = t["access_token"]
         _token["exp"] = time.time() + int(t.get("expires_in", 3600)) - 120
         if t.get("refresh_token"):
-            db.set_setting("ms_refresh_token", t["refresh_token"])
+            db.set_setting("ms_refresh_token", crypto.enc(t["refresh_token"]))
 
 
 def disconnect() -> None:
@@ -112,7 +112,7 @@ def access_token() -> str:
     with _lock:
         if _token["access"] and time.time() < _token["exp"]:
             return _token["access"]
-    rt = db.get_setting("ms_refresh_token")
+    rt = crypto.dec(db.get_setting("ms_refresh_token"))
     if not rt:
         raise RuntimeError("Microsoft account not connected (Settings → Connect Microsoft account)")
     t = _post("token", {"grant_type": "refresh_token", "client_id": os.environ.get("MS_CLIENT_ID", ""),

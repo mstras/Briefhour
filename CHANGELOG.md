@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 — 2026-12-17
+
+Data protection, retention and compliance. See COMPLIANCE.md and SECURITY.md.
+
+### Breaking
+- `APP_PASSWORD` is now required (the app refuses to start without it; `ALLOW_NO_PASSWORD=1` for local tests only)
+- Voiding an invoice keeps it on record as VOID (it used to be deleted); API `DELETE /invoices/{id}` accepts `?reason=`
+- Compose mounts the encryption key as a Docker secret (`secrets/data.key`); create it before upgrading
+
+### Security
+- AES-256-GCM encryption at rest for email bodies/previews, dictation, Microsoft refresh token, webhook secrets
+  (existing rows are encrypted on first start); key via `DATA_KEY_FILE` / `DATA_KEY`
+- Login lockout (5 failures / 15 min), idle (30 min) and absolute (12 h) session expiry, "Sign out all devices"
+- Strict CSP (no inline script), HSTS, frame/sniff/referrer protections, `Cache-Control: no-store` on all data
+- Cross-site request check on writes; audio type/size limits; API tokens expire (default 1 year)
+- Security checklist in Settings
+
+### Records & compliance
+- Retention schedule (daily, with preview): email bodies 90 d, unreviewed 365 d, not-billable emails 30 d,
+  raw dictation 30 d, operational logs 90 d; billing records 7 years, destroyed only on typed confirmation
+- Legal hold on clients and matters blocks purges, deletions and erasure
+- Invoices stored exactly as issued (HTML + LEDES + lines snapshots); numbers never reused
+- Client privacy tools: per-client data export package, erasure that keeps legally required billing records
+- Append-only, SHA-256 hash-chained audit trail: logins, email views, exports, API access, holds, retention,
+  billing changes, tokens, webhooks, backups; integrity check and CSV download
+- Encrypted backups (scrypt + AES-256-GCM) with `python -m app.security restore`
+
 ## 0.3.0 — 2026-12-17
 
 ### REST API v1 (`/api/v1`, interactive docs at `/api/v1/docs`)

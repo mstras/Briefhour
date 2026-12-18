@@ -68,14 +68,37 @@ def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) 
         conn.close()
 
 
-def void_invoice(inv_id: int) -> None:
+def void_invoice(inv_id: int, reason: str | None = None) -> None:
     conn = db.connect()
     try:
         conn.execute("UPDATE time_entries SET invoice_id=NULL WHERE invoice_id=?", (inv_id,))
-        conn.execute("DELETE FROM invoices WHERE id=?", (inv_id,))
+        conn.execute("UPDATE invoices SET status='void', voided_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), void_reason=? "
+                     "WHERE id=?", (reason, inv_id))
         conn.commit()
     finally:
         conn.close()
+
+
+_VOID_BANNER = ('<div style="position:fixed;top:40%;left:0;right:0;text-align:center;font:bold 120px sans-serif;'
+                'color:rgba(180,35,24,.18);transform:rotate(-20deg);pointer-events:none">VOID</div>')
+
+
+def stored_html(inv_id: int) -> str:
+    """The bill exactly as issued (snapshot), watermarked if voided. Falls back to live rendering for old rows."""
+    inv = db.query("SELECT status, html_snapshot FROM invoices WHERE id=?", (inv_id,), one=True)
+    if not inv:
+        raise KeyError(inv_id)
+    html = inv["html_snapshot"] or invoice_html(inv_id)
+    if inv["status"] == "void":
+        html = html.replace("<body>", "<body>" + _VOID_BANNER, 1)
+    return html
+
+
+def stored_ledes(inv_id: int) -> str:
+    inv = db.query("SELECT ledes_snapshot FROM invoices WHERE id=?", (inv_id,), one=True)
+    if not inv:
+        raise KeyError(inv_id)
+    return inv["ledes_snapshot"] or invoice_ledes(inv_id)
 
 
 def invoice_data(inv_id: int) -> dict:

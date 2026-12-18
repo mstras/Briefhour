@@ -3,7 +3,19 @@ Both the web UI and REST API go through here so webhooks fire the same way for b
 import datetime as dt
 import os
 
-from . import billing, db, webhooks
+from . import audit, billing, crypto, db, webhooks
+
+
+def _event(event: str, data: dict, **extra) -> None:
+    """Every write is both announced (webhooks) and recorded (audit trail)."""
+    webhooks.emit(event, data)
+    audit.log(event, event.split(".")[0], data.get("id"), **extra)
+
+
+def on_hold(client_id: int | None, matter_id: int | None = None) -> bool:
+    if client_id and db.query("SELECT 1 FROM clients WHERE id=? AND legal_hold=1", (client_id,), one=True):
+        return True
+    return bool(matter_id and db.query("SELECT 1 FROM matters WHERE id=? AND legal_hold=1", (matter_id,), one=True))
 
 
 class NotFound(Exception):
@@ -100,10 +112,17 @@ def invoice_out(i: dict, lines: bool = False) -> dict:
            "issued_date": i["issued_date"], "period_start": i["period_start"], "period_end": i["period_end"],
            "total_cents": i["total_cents"], "total": _money(i["total_cents"]), "currency": currency(),
            "line_count": i.get("line_count"), "total_hours": f"{(i.get('total_tenths') or 0) / 10:.1f}",
+           "status": i.get("status") or "issued", "voided_at": i.get("voided_at"), "void_reason": i.get("void_reason"),
            "created_at": iso(i["created_at"]), "updated_at": i["updated_at"]}
+    snap = None
+    if i.get("lines_snapshot"):
+        import json as _json
+        snap = _json.loads(i["lines_snapshot"])
+        out["line_count"] = len(snap)
+        out["total_hours"] = f"{sum(l['tenths'] for l in snap) / 10:.1f}"
     if lines:
-        out["lines"] = [entry_out(t) for t in db.query(ENTRY_SQL + " WHERE t.invoice_id=? ORDER BY t.work_date, t.id",
-                                                        (i["id"],))]
+        out["lines"] = snap if snap is not None else [
+            entry_out(t) for t in db.query(ENTRY_SQL + " WHERE t.invoice_id=? ORDER BY t.work_date, t.id", (i["id"],))]
     return out
 
 
@@ -166,7 +185,7 @@ def create_client(d: dict) -> dict:
                      (d["name"].strip(), d.get("code"), d.get("rate_cents", _cents(d.get("rate"))),
                       d.get("billing_email"), d.get("address"), int(d.get("active", True))))
     out = get_client(cid)
-    webhooks.emit("client.created", out)
+    _event("client.created", out)
     return out
 
 
@@ -182,7 +201,7 @@ def update_client(cid: int, d: dict) -> dict:
     if fields:
         db.execute(f"UPDATE clients SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), cid))
     out = get_client(cid)
-    webhooks.emit("client.updated", out)
+    _event("client.updated", out)
     return out
 
 
@@ -194,7 +213,7 @@ def create_matter(d: dict) -> dict:
                      (cid, d["name"].strip(), d.get("number"), d.get("client_matter_id"),
                       d.get("rate_cents", _cents(d.get("rate"))), int(d.get("active", True))))
     out = get_matter(mid)
-    webhooks.emit("matter.created", out)
+    _event("matter.created", out)
     return out
 
 
@@ -212,7 +231,7 @@ def update_matter(mid: int, d: dict) -> dict:
     if fields:
         db.execute(f"UPDATE matters SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), mid))
     out = get_matter(mid)
-    webhooks.emit("matter.updated", out)
+    _event("matter.updated", out)
     return out
 
 
@@ -252,13 +271,13 @@ def create_entry(d: dict) -> dict:
     tid = db.execute(
         "INSERT INTO time_entries(email_id,client_id,matter_id,work_date,tenths,rate_cents,narrative,dictation_raw,"
         "task_code,activity_code) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (email_id, cid, mid, _date(d.get("work_date")), tenths, rate, narrative, d.get("dictation_raw"),
+        (email_id, cid, mid, _date(d.get("work_date")), tenths, rate, narrative, crypto.enc(d.get("dictation_raw")),
          (d.get("task_code") or None), (d.get("activity_code") or None)))
     if email_id:
         db.execute("UPDATE emails SET status='logged', client_id=COALESCE(client_id,?), matter_id=COALESCE(matter_id,?) "
                    "WHERE id=?", (cid, mid, email_id))
     out = get_entry(tid)
-    webhooks.emit("time_entry.created", out)
+    _event("time_entry.created", out)
     return out
 
 
@@ -289,7 +308,7 @@ def update_entry(tid: int, d: dict) -> dict:
                 d["task_code"] or None if "task_code" in d else cur["task_code"],
                 d["activity_code"] or None if "activity_code" in d else cur["activity_code"], tid))
     out = get_entry(tid)
-    webhooks.emit("time_entry.updated", out)
+    _event("time_entry.updated", out)
     return out
 
 
@@ -299,10 +318,13 @@ def delete_entry(tid: int) -> None:
         raise NotFound(f"time entry {tid}")
     if cur["invoice_id"]:
         raise Conflict("Entry is on an invoice; void the invoice first")
+    if on_hold(cur["client_id"], cur["matter_id"]):
+        raise Conflict("Client or matter is on legal hold; records cannot be deleted")
     db.execute("DELETE FROM time_entries WHERE id=?", (tid,))
     if cur["email_id"] and not db.query("SELECT 1 FROM time_entries WHERE email_id=?", (cur["email_id"],), one=True):
         db.execute("UPDATE emails SET status='new' WHERE id=?", (cur["email_id"],))
-    webhooks.emit("time_entry.deleted", {"id": tid, "uid": cur["uid"]})
+    _event("time_entry.deleted", {"id": tid, "uid": cur["uid"]}, client_id=cur["client_id"], tenths=cur["tenths"],
+           work_date=cur["work_date"])
 
 
 def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) -> dict:
@@ -310,15 +332,25 @@ def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) 
         iid = billing.create_invoice(client_id, matter_id, start, end)
     except ValueError as ex:
         raise Invalid(str(ex))
+    # Keep an exact copy of the bill as rendered (RPC 1.15-style "copies of all bills rendered"), so later
+    # edits, voids or rate changes never alter what the client received.
+    lines = [entry_out(t) for t in db.query(ENTRY_SQL + " WHERE t.invoice_id=? ORDER BY t.work_date, t.id", (iid,))]
+    import json as _json
+    db.execute("UPDATE invoices SET html_snapshot=?, ledes_snapshot=?, lines_snapshot=? WHERE id=?",
+               (billing.invoice_html(iid), billing.invoice_ledes(iid), _json.dumps(lines), iid))
     out = get_invoice(iid, lines=True)
-    webhooks.emit("invoice.created", out)
+    _event("invoice.created", out, number=out["number"], total=out["total"])
     return out
 
 
-def void_invoice(iid: int) -> None:
+def void_invoice(iid: int, reason: str | None = None) -> None:
+    """Voiding never deletes: the invoice and its snapshot stay on record marked VOID; its time returns to unbilled."""
     inv = db.query("SELECT * FROM invoices WHERE id=?", (iid,), one=True)
     if not inv:
         raise NotFound(f"invoice {iid}")
+    if inv["status"] == "void":
+        raise Conflict("invoice is already void")
     entry_ids = [r["id"] for r in db.query("SELECT id FROM time_entries WHERE invoice_id=?", (iid,))]
-    billing.void_invoice(iid)
-    webhooks.emit("invoice.voided", {"id": iid, "uid": inv["uid"], "number": inv["number"], "released_entry_ids": entry_ids})
+    billing.void_invoice(iid, reason)
+    _event("invoice.voided", {"id": iid, "uid": inv["uid"], "number": inv["number"], "released_entry_ids": entry_ids},
+           reason=reason)

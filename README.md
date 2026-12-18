@@ -121,6 +121,30 @@ Safeguards:
 - **Suggested filing:** propose which client folder an Inbox email belongs in.
 - **Smart rules:** learn sender-to-client rules from the attorney's corrections, without sending data anywhere.
 
+## Data protection, retention and compliance
+
+PointOne holds privileged client communications, so it's built around a lawyer's duty under ABA Model Rule 1.6(c) to make reasonable efforts to protect them. **[COMPLIANCE.md](COMPLIANCE.md)** maps each relevant rule and opinion (Model Rules 1.1, 1.6(c) and 1.15; ABA Formal Opinions 477R, 483 and 512; GDPR Article 17) to the feature that addresses it. **[SECURITY.md](SECURITY.md)** has the deployment checklist. *(Not legal advice: confirm your own jurisdiction's rules.)*
+
+<img src="docs/screenshots/compliance.png" width="80%" alt="Security and compliance checklist and retention schedule">
+
+> **Keep the encryption key (`secrets/data.key`) and your backup passphrase in your password manager.** Without them, the encrypted email content and dictation can't be recovered.
+
+- **Encryption at rest:** email bodies, dictation and secrets are encrypted with AES-256-GCM, using a key you keep separately (`DATA_KEY_FILE`). Audio is deleted right after transcription; attachments are never stored.
+- **Retention schedule** (configurable, applied daily, with a preview):
+  - Billing records are kept **7 years**, and destroyed only after someone confirms.
+  - Email bodies are purged after 90 days and raw dictation after 30.
+  - Emails marked not billable are deleted after 30 days.
+- **Bills kept exactly as issued:** each invoice stores a snapshot of what was sent. Voiding marks it VOID but keeps it, and invoice numbers are never reused.
+- **Legal hold:** a hold on a client or matter blocks every purge, deletion and erasure.
+- **Privacy requests:** each client has a data export and an "Erase…" option. Erasing removes email content and keeps the billing records the law requires, showing the date they can be destroyed.
+- **Audit trail:** append-only and hash-chained, so tampering is detectable. It records logins, email views, exports, API calls, holds, retention runs and every billing change. You can download it, and Settings checks its integrity.
+- **Access control:** the app requires a password to start. Five failed logins lock out the address; sessions end after 30 idle minutes; one button signs out all devices. API tokens expire.
+- **Hardened web layer:** strict CSP with no inline script, HSTS, `no-store` on all data, a cross-site request check, and upload limits.
+- **Encrypted backups:** a passphrase-sealed snapshot plus a restore tool.
+- **Security checklist:** Settings flags anything weak, such as the password, HTTPS, where the key is kept, how recent the last backup is, and whether AI data leaves the server.
+
+<img src="docs/screenshots/clients.png" width="80%" alt="Clients with legal hold, client data export and erasure">
+
 ## Moving data to other systems
 
 PointOne has three ways to get data out. They all use the same record shapes, so a field means the same thing wherever you see it.
@@ -203,14 +227,17 @@ A failed delivery is retried with backoff (30 seconds, then 1, 2, 4… minutes, 
 ## Deploy
 
 ```bash
-cp .env.example .env           # fill in IMAP + firm details; openssl rand -hex 32 for SECRET_KEY
-docker compose up -d --build   # data is kept in ./data next to the compose file
+cp .env.example .env           # APP_PASSWORD (required), SECRET_KEY, IMAP + firm details
+mkdir -p data secrets
+python3 -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())" > secrets/data.key
+sudo chown -R 1000:1000 data secrets && chmod 600 secrets/data.key   # the container runs as uid 1000
+docker compose up -d --build   # data is kept in ./data; the encryption key is mounted as a Docker secret
 # optional internal model for AI:
 docker compose --profile llm up -d
 docker exec pointone-ollama ollama pull llama3.2:3b
 ```
 
-Open `http://<server>:8787`. **Dictation needs HTTPS**, because browsers only allow the microphone on secure origins. Put PointOne behind a reverse proxy with TLS (Caddy, Traefik, nginx, a tunnel) or open it on localhost. For a quick LAN test over plain http, set `COOKIE_SECURE=0`.
+Open it through your HTTPS reverse proxy (Caddy, Traefik, nginx, a tunnel) pointed at port 8787. HTTPS is required: the session cookie is HTTPS-only, and browsers only allow the microphone on secure origins. For a quick LAN test over plain HTTP, set `COOKIE_SECURE=0` (the security checklist will flag it).
 
 On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/data/models`. That first call takes a minute; after that, a 15-second note transcribes in a few seconds on CPU.
 
@@ -231,6 +258,7 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 | `time_entries` | client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
 | `invoices` | number `YYYY-NNNN`, client, optional matter, period, total. Voiding returns its entries to unbilled. |
 | `ai_log` | time, feature, provider, model, characters sent, success. No content. |
+| `audit_log` | append-only, hash-chained trail of who did what, when, from where |
 | `deleted_records` | tombstones for API sync |
 | `api_tokens`, `webhooks`, `webhook_deliveries` | integration settings and delivery log |
 
@@ -240,13 +268,14 @@ The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`
 
 ## Privacy
 
-SQLite and Whisper always run on your own server. Email text leaves it only if you enable a cloud AI provider, and then only for the AI action you press. Audio is deleted right after transcription; only the text is kept. The UI requires `APP_PASSWORD`. Back up `./data/pointone.db`, because it holds the billing records and the Microsoft refresh token.
+SQLite and Whisper always run on your own server. Email text leaves it only if you enable a cloud AI provider, and then only for the AI action you press. Use **Settings → Encrypted backup** rather than copying the database file. See [COMPLIANCE.md](COMPLIANCE.md).
 
 ## Prebuilt images
 
 Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`, which publishes `ghcr.io/<owner>/pointone` for amd64 and arm64. To use it instead of building locally, set `POINTONE_IMAGE=ghcr.io/<owner>/pointone:latest` and run `docker compose pull && docker compose up -d`.
 
 ## Roadmap
+- Individual user accounts with roles and MFA (today: one shared login, ideally behind your proxy's SSO)
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
 - Multiple timekeepers (attorney + paralegal) with per-person rates
 - Ready-made connectors for QuickBooks / Clio on top of the API

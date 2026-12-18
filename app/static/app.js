@@ -23,9 +23,10 @@ function toast(msg, ms = 2200) {
 
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (opts.bg) { o.headers["X-Background"] = "1"; delete o.bg; }
   if (o.body && !(o.body instanceof FormData)) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
   const r = await fetch(path, o);
-  if (r.status === 401 && path !== "/api/login") { $("#login").classList.remove("hidden"); throw new Error("login required"); }
+  if (r.status === 401 && path !== "/api/login") { $("#login").classList.remove("hidden"); $("#loginForm").password.focus(); throw new Error("login required"); }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
 }
@@ -61,8 +62,8 @@ function clientOptions(value) {
 const FICON = { inbox: "📥", sent: "➤", drafts: "✎", junk: "⚠", trash: "🗑", archive: "🗄", system: "·", other: "📁" };
 const FORDER = { inbox: 0, sent: 1, other: 2, archive: 3, drafts: 4, junk: 5, trash: 6, system: 7 };
 
-async function loadFolders() {
-  try { folderList = await api("/api/folders"); } catch { return; }
+async function loadFolders(bg = false) {
+  try { folderList = await api("/api/folders", { bg }); } catch { return; }
   // build a tree from "/"-separated paths; parents that the server didn't list become plain containers
   const root = { children: new Map() };
   for (const f of folderList) {
@@ -138,11 +139,12 @@ function openFolderDlg(fid) {
 ["#fStatus", "#fClient"].forEach((s) => $(s).addEventListener("change", loadEmails));
 $("#fQ").addEventListener("input", () => { clearTimeout(loadEmails._t); loadEmails._t = setTimeout(loadEmails, 250); });
 
-async function loadEmails() {
+async function loadEmails(bg = false) {
+  if (bg instanceof Event) bg = false;
   const p = new URLSearchParams({ status: $("#fStatus").value, q: $("#fQ").value });
   if (selFolder) p.set("folder", selFolder);
   if ($("#fClient").value) p.set("client_id", $("#fClient").value);
-  emails = await api("/api/emails?" + p);
+  emails = await api("/api/emails?" + p, { bg });
   $("#emailList").innerHTML = emails.length ? emails.map((e) => `
     <li data-id="${e.id}" class="${current?.id === e.id ? "sel" : ""}">
       <div class="l1"><span class="who">${e.direction === "out" ? "To: " + esc((e.to_addrs || "").split(",")[0]) : esc(e.from_name || e.from_addr)}</span>
@@ -346,7 +348,7 @@ $("#tReview").onclick = async () => {
 function renderReview() {
   const out = $("#tReviewOut"); out.classList.remove("hidden");
   const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
-  out.innerHTML = `<h3>✨ Pre-bill review <button class="icon" style="float:right" onclick="this.closest('.review').classList.add('hidden')">✕</button></h3>
+  out.innerHTML = `<h3>✨ Pre-bill review <button class="icon" style="float:right" data-hide-review>✕</button></h3>
     <div class="small">${esc(review.summary)} <span class="muted">AI draft — you decide what changes.</span></div>
     ${review.items.length ? review.items.map((i) => { const e = byId[i.id]; return `<div class="ri">
       <span class="issue">${esc((i.issue || "").replace("_", " "))}</span>${e ? `${esc(e.work_date)} · ${hrs(e.tenths)}h · <i>${esc(e.narrative)}</i>` : "#" + i.id}
@@ -394,11 +396,19 @@ $("#clientForm").onsubmit = async (ev) => {
 function renderClients() {
   $("#clientCards").innerHTML = clients.map((c) => `
     <div class="card client-card" data-id="${c.id}">
-      <h3>${esc(c.name)} ${c.code ? `<span class="muted small">${esc(c.code)}</span>` : ""}</h3>
+      <h3>${esc(c.name)} ${c.code ? `<span class="muted small">${esc(c.code)}</span>` : ""}
+        ${c.legal_hold ? `<span class="tag none" title="${esc(c.legal_hold_reason || "")}">⚖ Legal hold</span>` : ""}
+        <span style="float:right" class="row">
+          <button class="ghost small" data-hold="client" data-on="${c.legal_hold ? 0 : 1}" data-id="${c.id}">${c.legal_hold ? "Release hold" : "Legal hold"}</button>
+          <a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>
+          <button class="linkbtn" data-erase="${c.id}">Erase…</button>
+        </span></h3>
       <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}</div>
       <div class="cols">
         <div><strong class="small">Matters</strong>
-          <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}</li>`).join("") || '<li class="muted">none</li>'}</ul>
+          <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
+            ${m.legal_hold ? ` <span class="tag none" title="${esc(m.legal_hold_reason || "")}">⚖ hold</span>` : ""}
+            <button class="linkbtn" style="color:var(--muted)" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button></li>`).join("") || '<li class="muted">none</li>'}</ul>
           <form class="inline-form addMatter"><input name="name" placeholder="Matter name" required><input name="number" placeholder="No." style="width:80px"><input name="rate" type="number" step="0.01" placeholder="Rate" style="width:80px"><button class="ghost">Add</button></form>
         </div>
         <div><strong class="small">Email rules</strong>
@@ -416,6 +426,27 @@ $("#clientCards").addEventListener("submit", async (ev) => {
   await loadClients(); renderClients();
 });
 $("#clientCards").addEventListener("click", async (ev) => {
+  const h = ev.target.closest("[data-hold]");
+  if (h) {
+    const on = h.dataset.on === "1";
+    const reason = on ? prompt("Reason for the legal hold (e.g. litigation anticipated, preservation letter dated …):") : null;
+    if (on && !reason) return;
+    if (!on && !confirm("Release the legal hold? Normal retention will apply again.")) return;
+    try { await api("/api/legal-hold", { method: "POST", body: { entity: h.dataset.hold, id: +h.dataset.id, on, reason } }); toast(on ? "Legal hold placed" : "Hold released"); }
+    catch (err) { toast(err.message, 5000); }
+    await loadClients(); return renderClients();
+  }
+  const er = ev.target.closest("[data-erase]");
+  if (er) {
+    try {
+      const plan = await api(`/api/privacy/erase-client/${er.dataset.erase}?dry_run=true`, { method: "POST" });
+      const msg = `Privacy erasure for this client will:\n• purge ${plan.email_bodies_purged} email bodies\n• delete ${plan.emails_deleted} emails not tied to billing\n• clear ${plan.dictation_cleared} dictation transcripts\n• delete ${plan.email_rules_deleted} sender rules\n\nKept as required by law: ${plan.kept_billing_entries} time entries and ${plan.kept_invoices} invoices${plan.kept_until ? " until " + plan.kept_until : ""}.\n\nThis cannot be undone. Continue?`;
+      if (!confirm(msg)) return;
+      await api(`/api/privacy/erase-client/${er.dataset.erase}?dry_run=false`, { method: "POST" });
+      toast("Client data erased (billing records retained)"); await loadClients(); renderClients();
+    } catch (err) { toast(err.message, 6000); }
+    return;
+  }
   if (ev.target.dataset.rule) { await api("/api/rules/" + ev.target.dataset.rule, { method: "DELETE" }); await loadClients(); renderClients(); }
 });
 
@@ -432,16 +463,19 @@ $("#invForm").onsubmit = async (ev) => {
 };
 async function loadInvoices() {
   const rows = await api("/api/invoices");
-  $("#invRows").innerHTML = rows.map((i) => `<tr>
-    <td>${esc(i.number)}</td><td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}</div>` : ""}</td>
+  $("#invRows").innerHTML = rows.map((i) => `<tr class="${i.status === "void" ? "muted" : ""}">
+    <td>${esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td><td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}</div>` : ""}</td>
     <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
     <td class="num"><a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
       <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
-      <button class="danger" data-void="${i.id}">Void</button></td></tr>`).join("") || `<tr><td colspan="5" class="muted">No invoices yet.</td></tr>`;
+      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No invoices yet.</td></tr>`;
 }
 $("#invRows").addEventListener("click", async (ev) => {
   const id = ev.target.dataset.void;
-  if (id && confirm("Void this invoice? Its time entries go back to unbilled.")) { await api("/api/invoices/" + id, { method: "DELETE" }); loadInvoices(); loadClients(); }
+  if (!id) return;
+  const reason = prompt("Void this invoice? It stays on record marked VOID and its time goes back to unbilled.\n\nReason:");
+  if (reason === null) return;
+  await api(`/api/invoices/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); loadInvoices(); loadClients();
 });
 
 // ---------- settings ----------
@@ -470,7 +504,7 @@ async function loadSettings() {
       ["Max text per call", esc(a.max_chars) + " characters"],
       ["Last 30 days", `${a.calls_30d} calls · ${(a.chars_30d || 0).toLocaleString()} characters sent`],
       ...(a.disabled_reason ? [["Status", `<span class="warn-text">${esc(a.disabled_reason)}</span>`]] : [])])}
-      <button class="ghost" onclick="$('#aiDlg').showModal()">Read the AI data policy</button>
+      <button class="ghost" data-open-ai-policy>Read the AI data policy</button>
     </div>`;
   $("#settingsBody").insertAdjacentHTML("beforeend", `
     <div class="card" id="expCard"><h2>Export</h2>
@@ -503,6 +537,7 @@ async function loadSettings() {
         <label class="check"><input type="checkbox" value="read" checked> read</label>
         <label class="check"><input type="checkbox" value="write"> write</label>
         <label class="check"><input type="checkbox" value="emails"> emails</label>
+        <select id="tokExp"><option value="90">Expires in 90 days</option><option value="365" selected>Expires in 1 year</option><option value="">Never expires</option></select>
         <button class="ghost" id="tokAdd">Create token</button>
       </div>
       <div id="tokNew"></div>
@@ -520,9 +555,73 @@ async function loadSettings() {
       <div id="hookNew"></div>
     </div>`);
   initIntegrations();
+  initCompliance();
   $("#msConn")?.addEventListener("click", msConnect);
   $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect the Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); loadSettings(); } });
 }
+const LVL = { ok: ["✓", "ok-text"], warn: ["!", "warn-text"], critical: ["✕", "warn-text"], info: ["i", "muted"] };
+async function initCompliance() {
+  const c = await api("/api/compliance");
+  const p = c.policy, pv = c.preview;
+  const fmtDays = (d) => (d ? `${d} days` : "kept");
+  $("#settingsBody").insertAdjacentHTML("afterbegin", `
+    <div class="card" id="secCard"><h2>Security &amp; compliance</h2>
+      <ul class="checklist">${c.checklist.map((i) => `<li class="lvl-${i.level}"><span class="ck ${LVL[i.level][1]}">${LVL[i.level][0]}</span>
+        <div><b>${esc(i.title)}</b><div class="small muted">${esc(i.detail)}</div></div></li>`).join("")}</ul>
+      <div class="row"><button class="ghost" id="signOutAll">Sign out all devices</button><button class="ghost" id="signOut">Sign out</button>
+        <span class="small muted">Auto sign-out after ${c.session_idle_minutes} idle minutes.</span></div>
+    </div>
+    <div class="card"><h2>Records retention</h2>
+      <p class="small muted">Defaults follow the strictest common rule for billing records (7 years) and keep everything else only as long as billing needs it.
+        Check your jurisdiction's rule and adjust with the <code>RETAIN_*</code> settings. Nothing under legal hold is ever purged.</p>
+      <table class="grid small"><tr><th>Record</th><th>Kept for</th><th class="num">Due for removal now</th></tr>
+        <tr><td>Time entries &amp; invoices (bills are kept exactly as issued)</td><td>${p.billing_years} years</td><td class="num">${pv.billing_eligible.time_entries + pv.billing_eligible.invoices} <span class="muted">(manual)</span></td></tr>
+        ${pv.actions.map((a) => `<tr><td>${esc(a.what)}</td><td>${esc({ "email bodies (logged / not billable)": fmtDays(p.email_body_days), "email bodies (never reviewed)": fmtDays(p.unreviewed_email_body_days), "not-billable emails (whole record)": fmtDays(p.ignored_email_days), "raw dictation transcripts": fmtDays(p.dictation_days), "webhook delivery log": fmtDays(p.operational_log_days), "API idempotency keys": fmtDays(p.operational_log_days), "AI usage log": fmtDays(p.ai_log_days), "API deletion tombstones": fmtDays(p.sync_tombstone_days) }[a.what] || "")}</td><td class="num">${a.count}</td></tr>`).join("")}
+        <tr><td>Audit trail</td><td>kept</td><td class="num">—</td></tr></table>
+      <div class="row" style="margin-top:8px"><button class="ghost" id="retRun">Apply retention now</button>
+        <span class="small muted">Runs automatically every day · last run ${esc(c.retention_last_run || "never")}</span></div>
+      ${pv.billing_eligible.time_entries + pv.billing_eligible.invoices ? `<div class="ai-note">Billing records dated before ${esc(pv.billing_eligible.cutoff)} are past retention.
+        They are never destroyed automatically. <button class="danger" id="retDestroy">Destroy permanently…</button></div>` : ""}
+      ${c.holds.length ? `<h3 class="small" style="margin:12px 0 4px">Legal holds</h3><ul class="small">${c.holds.map((h) => `<li>⚖ ${esc(h.name)} <span class="muted">— ${esc(h.reason || "")} (since ${esc((h.at || "").slice(0, 10))})</span></li>`).join("")}</ul>` : `<div class="small muted" style="margin-top:8px">No legal holds. Place one from the Clients tab.</div>`}
+    </div>
+    <div class="card"><h2>Audit trail</h2>
+      <div id="auditStatus" class="small"></div>
+      <div id="auditRows" style="max-height:320px;overflow:auto;margin-top:6px"></div>
+      <div class="row" style="margin-top:8px"><a class="button ghost" href="/api/audit.csv">Download audit log (CSV)</a></div>
+    </div>
+    <div class="card"><h2>Encrypted backup</h2>
+      <p class="small muted">A consistent copy of the database and its encryption key, sealed with your passphrase (AES-256-GCM, scrypt).
+        Store it off-site. Restore: <code>python -m app.security restore &lt;file&gt; &lt;dir&gt;</code>.</p>
+      <div class="inline-form"><input type="password" id="bkPass" placeholder="Passphrase (12+ characters)" autocomplete="new-password" style="min-width:260px">
+        <button class="ghost" id="bkGo">Download backup</button><span class="small muted">Last: ${esc(c.backup_last || "never")}</span></div>
+    </div>`);
+  const v = await api("/api/audit/verify");
+  $("#auditStatus").innerHTML = v.ok ? `<span class="ok-text">✓ Chain verified</span> · ${v.checked} entries, append-only, tamper-evident (SHA-256 hash chain)`
+    : `<span class="warn-text">✕ Tampering detected at entry ${v.broken_at}: ${esc(v.reason)}</span>`;
+  const rows = await api("/api/audit?limit=60");
+  $("#auditRows").innerHTML = `<table class="grid small"><tr><th>When (UTC)</th><th>Who</th><th>What</th><th>Record</th><th>IP</th></tr>${rows.map((r) => `<tr>
+    <td>${esc(r.at.replace("T", " ").slice(0, 19))}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td>
+    <td>${esc(r.entity ? r.entity + " " + (r.entity_id || "") : "")}</td><td>${esc(r.ip || "")}</td></tr>`).join("")}</table>`;
+  $("#signOutAll").onclick = async () => { if (confirm("Sign out every browser and device, including this one?")) { await api("/api/logout-everywhere", { method: "POST" }); location.reload(); } };
+  $("#signOut").onclick = async () => { await api("/api/logout", { method: "POST" }); location.reload(); };
+  $("#retRun").onclick = async () => { const r = await api("/api/retention/run", { method: "POST" }); toast(`Retention applied: ${r.actions.reduce((a, x) => a + x.count, 0)} items`); loadSettings(); };
+  $("#retDestroy")?.addEventListener("click", async () => {
+    const d = prompt(`Permanently destroy billing records dated before ${pv.billing_eligible.cutoff}?\nThis cannot be undone. Export them first if you may need them.\n\nType the date ${pv.billing_eligible.cutoff} to confirm:`);
+    if (!d) return;
+    try { await api("/api/retention/destroy-billing", { method: "POST", body: { confirm: d.trim() } }); toast("Expired billing records destroyed"); loadSettings(); } catch (err) { toast(err.message, 6000); }
+  });
+  $("#bkGo").onclick = async () => {
+    const pass = $("#bkPass").value;
+    try {
+      const r = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pass }) });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      const blob = await r.blob(), a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="(.+)"/)?.[1] || "pointone-backup.p1bk";
+      a.click(); URL.revokeObjectURL(a.href); $("#bkPass").value = ""; toast("Backup downloaded — keep the passphrase safe");
+    } catch (err) { toast(err.message, 5000); }
+  };
+}
+
 async function initIntegrations() {
   // export
   const xc = $("#xClient"); xc.innerHTML = `<option value="">All clients</option>` + clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
@@ -544,13 +643,13 @@ async function initIntegrations() {
   // tokens
   const toks = await api("/api/tokens");
   $("#tokList").innerHTML = toks.length ? `<table class="grid small"><tr><th>Name</th><th>Token</th><th>Scopes</th><th>Last used</th><th></th></tr>${toks.map((t) => `<tr class="${t.revoked_at ? "muted" : ""}">
-    <td>${esc(t.name)}</td><td><code>${esc(t.prefix)}…</code></td><td>${esc(t.scopes)}</td><td>${esc(t.revoked_at ? "revoked" : t.last_used_at || "never")}</td>
+    <td>${esc(t.name)}</td><td><code>${esc(t.prefix)}…</code></td><td>${esc(t.scopes)}</td><td>${esc(t.revoked_at ? "revoked" : t.last_used_at || "never")}${!t.revoked_at && t.expires_at ? `<div class="muted">expires ${esc(t.expires_at.slice(0, 10))}</div>` : ""}</td>
     <td class="num">${t.revoked_at ? "" : `<button class="linkbtn" data-revoke="${t.id}">Revoke</button>`}</td></tr>`).join("")}</table>` : `<div class="small muted">No tokens yet.</div>`;
   $("#tokList").onclick = async (ev) => { const id = ev.target.dataset.revoke; if (id && confirm("Revoke this token? Systems using it will stop working.")) { await api("/api/tokens/" + id, { method: "DELETE" }); initIntegrations(); } };
   $("#tokAdd").onclick = async () => {
     const scopes = $$("#tokAdd").length && [...$("#tokAdd").parentElement.querySelectorAll("input[type=checkbox]:checked")].map((c) => c.value);
     try {
-      const r = await api("/api/tokens", { method: "POST", body: { name: $("#tokName").value || "token", scopes } });
+      const r = await api("/api/tokens", { method: "POST", body: { name: $("#tokName").value || "token", scopes, expires_days: $("#tokExp").value ? +$("#tokExp").value : null } });
       $("#tokNew").innerHTML = `<div class="ai-note">Copy this token now — it won't be shown again:<div class="row" style="margin-top:6px"><code id="tokVal" style="word-break:break-all">${esc(r.token)}</code><button class="ghost" id="tokCopy">Copy</button></div></div>`;
       $("#tokCopy").onclick = () => navigator.clipboard?.writeText(r.token).then(() => toast("Copied"));
       $("#tokName").value = ""; const keep = $("#tokNew").innerHTML; await initIntegrations(); $("#tokNew").innerHTML = keep;
@@ -618,9 +717,9 @@ $("#syncBtn").onclick = async () => {
   try { const r = await api("/api/sync", { method: "POST" }); toast(`Imported ${r.imported} new`); loadFolders(); loadEmails(); }
   catch (err) { toast(err.message, 5000); } finally { $("#syncBtn").disabled = false; refreshStatus(); }
 };
-async function refreshStatus() {
+async function refreshStatus(bg = false) {
   try {
-    const s = await api("/api/status");
+    const s = await api("/api/status", { bg });
     applyAI(s.ai);
     $("#syncStatus").textContent = s.imap.last_error ? "IMAP error" : s.imap.last_run ? "Synced " + new Date(s.imap.last_run).toLocaleTimeString() : "";
     $("#syncStatus").title = s.imap.last_error || "";
@@ -638,5 +737,13 @@ async function boot() {
   loadFolders();
   await loadEmails();
 }
-setInterval(() => { if ($("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(); loadEmails(); refreshStatus(); } }, 60000);
+setInterval(() => { if ($("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(true); loadEmails(true); refreshStatus(true); } }, 60000);
+// CSP forbids inline handlers; delegate the few generic ones
+document.addEventListener("click", (ev) => {
+  const t = ev.target;
+  if (t.closest("[data-close-dialog]")) t.closest("dialog").close();
+  if (t.closest("[data-hide-review]")) t.closest(".review").classList.add("hidden");
+  if (t.closest("[data-open-ai-policy]")) $("#aiDlg").showModal();
+});
+$("#tMoreExports").onclick = () => { showTab("settings"); setTimeout(() => $("#expCard")?.scrollIntoView({ behavior: "smooth" }), 400); };
 boot().catch(() => {});

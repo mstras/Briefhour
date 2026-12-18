@@ -60,8 +60,13 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
         w = (" WHERE " + " AND ".join(where)) if where else ""
         return [services.invoice_out(i) for i in db.query(f"{services.INVOICE_SQL}{w} ORDER BY i.number", a)]
     if entity == "invoice_lines":
-        rows = dataset("time_entries", {**f, "billed": "billed"})
-        return [{"invoice_number": r["invoice_number"], "invoice_uid": r["invoice_uid"], **r} for r in rows]
+        out = []  # from each bill's issued snapshot, so lines match what the client received
+        for inv in dataset("invoices", f):
+            full = services.get_invoice(inv["id"], lines=True)
+            for r in full["lines"]:
+                out.append({"invoice_number": inv["number"], "invoice_uid": inv["uid"], "invoice_status": inv["status"],
+                            **r})
+        return out
     if entity == "rules":
         return [{"id": r["id"], "uid": r["uid"], "pattern": r["pattern"], "client_id": r["client_id"],
                  "client_name": r["client_name"], "matter_id": r["matter_id"], "matter_name": r["matter_name"],
@@ -192,8 +197,14 @@ def to_zip(f: dict | None = None) -> bytes:
         invs = dataset("invoices", f)
         for i in invs:
             safe = re.sub(r"[^\w.-]", "_", i["number"])
-            z.writestr(f"ledes/{safe}.txt", billing.invoice_ledes(i["id"]))
-            z.writestr(f"invoices/{safe}.html", billing.invoice_html(i["id"]))
+            if i["status"] != "void":
+                z.writestr(f"ledes/{safe}.txt", billing.stored_ledes(i["id"]))
+            z.writestr(f"invoices/{safe}{'-VOID' if i['status'] == 'void' else ''}.html", billing.stored_html(i["id"]))
+        if f and f.get("client_id"):  # client data package: include email metadata (never bodies)
+            from . import crypto
+            em = db.query("SELECT id, message_id, folder, direction, from_addr, from_name, to_addrs, cc_addrs, subject, "
+                          "sent_at, status, matter_id FROM emails WHERE client_id=? ORDER BY sent_at", (int(f["client_id"]),))
+            z.writestr("csv/emails.csv", to_csv(em))
         z.writestr("README.txt", (
             "PointOne export\n\n"
             "pointone.json      every record, nested, schema_version 1 (same shapes as the REST API)\n"
@@ -207,10 +218,10 @@ def to_zip(f: dict | None = None) -> bytes:
 
 def ledes_bundle(f: dict | None = None) -> str:
     """All matching invoices in one LEDES 1998B file (single header)."""
-    invs = dataset("invoices", f)
+    invs = [i for i in dataset("invoices", f) if i["status"] != "void"]
     lines, header = [], None
     for i in invs:
-        parts = billing.invoice_ledes(i["id"]).strip().split("\r\n")
+        parts = billing.stored_ledes(i["id"]).strip().split("\r\n")
         header = header or parts[:2]
         lines += parts[2:]
     return "\r\n".join((header or ["LEDES1998B[]", "|".join(billing.LEDES_FIELDS) + "[]"]) + lines) + "\r\n"

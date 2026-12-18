@@ -5,3 +5,5 @@ __pycache__/
 *.db
 *.db-*
 ollama/
+secrets/
+*.p1bk

@@ -228,6 +228,25 @@ def _migrate(conn: sqlite3.Connection) -> None:
         """)
 
 
+_COLUMNS = [
+    ("clients", "legal_hold", "INTEGER NOT NULL DEFAULT 0"), ("clients", "legal_hold_reason", "TEXT"),
+    ("clients", "legal_hold_at", "TEXT"),
+    ("matters", "legal_hold", "INTEGER NOT NULL DEFAULT 0"), ("matters", "legal_hold_reason", "TEXT"),
+    ("matters", "legal_hold_at", "TEXT"),
+    ("invoices", "status", "TEXT NOT NULL DEFAULT 'issued'"), ("invoices", "voided_at", "TEXT"),
+    ("invoices", "void_reason", "TEXT"), ("invoices", "html_snapshot", "TEXT"), ("invoices", "ledes_snapshot", "TEXT"),
+    ("invoices", "lines_snapshot", "TEXT"),
+    ("emails", "body_purged_at", "TEXT"),
+    ("api_tokens", "expires_at", "TEXT"),
+]
+
+
+def _add_columns(conn) -> None:
+    for table, col, decl in _COLUMNS:
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
 def init() -> None:
     d = os.path.dirname(DB_PATH)
     if d:
@@ -237,6 +256,11 @@ def init() -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         _migrate(conn)
+        _add_columns(conn)
+        from . import audit, crypto
+        conn.executescript(audit.SCHEMA)
+        conn.commit()
+        crypto.migrate(conn)
         conn.commit()
     finally:
         conn.close()

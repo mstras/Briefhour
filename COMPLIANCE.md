@@ -1,0 +1,69 @@
+# PointOne — data protection, retention and professional-responsibility notes
+
+> **Not legal advice.** This explains how PointOne is built to support a lawyer's duties. The lawyer remains responsible for compliance in their own jurisdiction. Rules differ by state and country, so check your rules of professional conduct, your bar's ethics opinions, and the privacy and breach laws that apply to you and your clients. Rule texts and opinions were checked in December 2026.
+
+## 1. Duties this software is designed around
+
+| Duty | Source | How PointOne supports it |
+|---|---|---|
+| **Reasonable efforts to prevent unauthorized access or disclosure** | ABA Model Rule 1.6(c) and Comment [18]: a risk-based standard that weighs how sensitive the information is, how likely disclosure is, and the cost and difficulty of safeguards | Self-hosted. Email bodies, dictation and secrets are encrypted at rest. Login lockout, idle sign-out, sign out everywhere, HTTPS-only cookies, strict browser security policy, no caching of privileged pages, read-only mailbox access, no attachments stored |
+| **Technology competence** | Model Rule 1.1, Comment [8] | A security checklist in Settings shows what is configured and what is missing |
+| **Securing client communications** | ABA Formal Opinion 477R (2017) | Mail is fetched only over TLS (IMAPS 993) and Microsoft 365 uses OAuth2. Nothing is sent anywhere unless you set up AI, webhooks or API tokens |
+| **Monitoring for and responding to breaches** | ABA Formal Opinion 483 (2018) | Tamper-evident audit trail of logins, data views, exports, API access and changes; integrity check; CSV export for investigators. See §5 |
+| **Supervising vendors and AI** | Model Rules 5.1/5.3; ABA Formal Opinion 512 (2024) | AI is off by default and allowed only with internal models or paid APIs that don't train on your data. Text is redacted before sending, and every AI call is logged |
+| **Keeping copies of bills and billing records** | ABA Model Rules for Client Trust Account Records (5 years); stricter states such as NY 22 NYCRR 1200 Rule 1.15(d), CO 1.15D, NJ (7 years) | Invoices are stored exactly as issued. Voiding marks an invoice VOID but never deletes it, and numbers are never reused. Billing records are kept 7 years by default and destroyed only after someone types a confirmation |
+| **Preservation when litigation is anticipated** | Litigation-hold duty (case law and court rules) | Legal hold on a client or matter blocks every purge, deletion and erasure until it is released, and both placing and releasing it are logged |
+| **Privacy requests (erasure)** | GDPR Art. 17, whose 17(3)(b) and (e) exceptions cover legal obligations and legal claims; US state privacy laws with similar exceptions | "Erase…" on a client removes email content, dictation and sender rules, keeps the billing records the law requires, shows the date they can go, and logs the action |
+| **Data minimization** | GDPR Art. 5(1)(c); general privacy best practice | Retention schedule: email bodies purged after 90 days, raw dictation after 30, emails marked not billable after 30; audio deleted right after transcription; first sync limited to 14 days back |
+
+## 2. Retention schedule (defaults)
+
+| Record | Default | Setting | Why |
+|---|---|---|---|
+| Time entries, invoices (issued copies) | **7 years** from the work or issue date | `RETAIN_BILLING_YEARS` | Strictest common US rule; the ABA model is 5. **Never destroyed automatically:** they are listed in Settings and destroyed only when you type the cutoff date |
+| Email body text (logged / not billable) | 90 days | `RETAIN_EMAIL_BODY_DAYS` | The time entry and email metadata are the billing record; the full body stays in your mail system |
+| Email body text (never reviewed) | 365 days | `RETAIN_UNREVIEWED_EMAIL_BODY_DAYS` | |
+| Emails marked "Not billable" | 30 days | `RETAIN_IGNORED_EMAIL_DAYS` | Not needed at all |
+| Raw dictation transcripts | 30 days | `RETAIN_DICTATION_DAYS` | The polished narrative is kept on the entry |
+| Audio recordings | **not stored** | — | Deleted as soon as they are transcribed |
+| Webhook delivery log, API idempotency keys | 90 days | `RETAIN_OPERATIONAL_LOG_DAYS` | |
+| AI usage log (no content) | 365 days | `RETAIN_AI_LOG_DAYS` | |
+| API deletion tombstones | 365 days | `RETAIN_SYNC_TOMBSTONE_DAYS` | |
+| Audit trail | kept | — | Append-only; needed for breach investigation |
+
+Set any value to `0` to keep that record forever. Retention runs daily (Settings → Records retention shows a preview, and you can apply it now). **Legal holds override everything.**
+
+Your client file, meaning the substance of the matter, lives in your document and email systems, not in PointOne. Follow your jurisdiction's file-retention rules there.
+
+## 3. Encryption and keys
+
+- **In the app:** AES-256-GCM, applied field by field to email bodies and previews, raw dictation, the Microsoft refresh token and webhook signing secrets. Subjects, addresses, dates and narratives stay unencrypted so search and billing work, which is why **full-disk or volume encryption on the host** is also recommended.
+- **The key:** use `DATA_KEY_FILE` (a Docker secret or a file outside the data folder). Without one, PointOne generates a key in `data/keys/` and the checklist warns, because a key stored beside the database protects copies of the database but not the server itself.
+- **In transit:** IMAP over TLS only. Serve the web UI only over HTTPS (`COOKIE_SECURE=1` is the default and turns on HSTS).
+- **Backups:** Settings → Encrypted backup produces a passphrase-sealed file (scrypt + AES-256-GCM) containing a consistent database snapshot and its key. Keep one off-site and test a restore: `python -m app.security restore <file> <dir>`.
+- **Losing the key or passphrase means losing the encrypted fields.** Store them in your password manager.
+
+## 4. Access control
+
+- One shared login password (`APP_PASSWORD`, at least 12 characters; the app refuses to start without one). Five failed attempts lock that IP address out for 15 minutes.
+- Sessions end after 30 idle minutes (`SESSION_IDLE_MINUTES`) and 12 hours in total (`SESSION_MAX_HOURS`). Background refreshes don't count as activity. **Sign out all devices** ends every session at once.
+- API tokens are scoped (read, write, emails), stored only as a hash, expire after 1 year by default, can be revoked, and every use is recorded in the audit trail.
+- Put PointOne behind your reverse proxy's single sign-on or VPN if more than one person needs access. Per-user accounts are on the roadmap.
+
+## 5. If you suspect a breach (Formal Opinion 483 checklist)
+
+1. **Contain:** Settings → *Sign out all devices*; revoke every API token; pause webhooks; change `APP_PASSWORD` and `SECRET_KEY`; disconnect the Microsoft account. If the server itself may be compromised, take it offline.
+2. **Preserve evidence:** Settings → Audit trail → *Download audit log*, run the integrity check, and keep copies of the server and proxy logs. Don't wipe anything until counsel or a forensic expert says so.
+3. **Assess:** use the audit trail (logins and their IPs, `email.viewed`, `export.downloaded`, `api.request`, `backup.downloaded`) to work out what was accessed, when and by whom.
+4. **Notify:** Opinion 483 requires notifying current clients whose material confidential information was, or likely was, compromised. Some states extend that to former clients. State data-breach statutes and client contracts may impose their own deadlines and content requirements. Consider your cyber-insurance carrier and law enforcement.
+5. **Recover and improve:** rotate `DATA_KEY` (restore from backup into a fresh instance with a new key), patch, and record what changed.
+
+## 6. AI
+
+See the README's AI section. In short: off by default; only internal models or paid APIs whose contract says they don't train on your data; your confirmation (`AI_POLICY_ACK`) is required; personal identifiers are redacted; text sent per call is capped; every call is logged without its content; and the attorney reviews all output. Consider telling clients about AI use in your engagement letter (see ABA Formal Opinion 512).
+
+## 7. What PointOne does not do
+
+- **No trust accounting:** PointOne doesn't track client funds or IOLTA. Keep trust records in your accounting system as Rule 1.15 requires.
+- **Not the client file:** PointOne doesn't store documents or attachments and isn't your client file.
+- **Not a mail archive:** your email system's own retention and legal-hold settings still apply to the mailbox itself.

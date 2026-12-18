@@ -11,7 +11,7 @@ import threading
 import time
 from email.policy import default as default_policy
 
-from . import db, folders, matching, ms_oauth
+from . import crypto, db, folders, matching, ms_oauth
 
 log = logging.getLogger("imap")
 _lock = threading.Lock()
@@ -112,7 +112,8 @@ def store(e: dict) -> bool:
         cid, mid = fcid, fmid
     else:
         cid, mid = matching.match(matching.counterparties(e["direction"], e["from_addr"], e["to_addrs"], e["cc_addrs"]))
-    row = {**e, "client_id": cid, "matter_id": mid}
+    row = {**e, "client_id": cid, "matter_id": mid,
+           "body_text": crypto.enc(e["body_text"]), "snippet": crypto.enc(e["snippet"])}
     db.execute(f"INSERT OR IGNORE INTO emails ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
     return True
 

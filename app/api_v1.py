@@ -30,14 +30,18 @@ def hash_token(tok: str) -> str:
     return hashlib.sha256(tok.encode()).hexdigest()
 
 
-def create_token(name: str, scopes: list[str]) -> dict:
+def create_token(name: str, scopes: list[str], expires_days: int | None = 365) -> dict:
     bad = set(scopes) - SCOPES
     if bad or not scopes:
         raise ValueError(f"scopes must be a non-empty subset of {sorted(SCOPES)}")
+    if expires_days is not None and not 1 <= expires_days <= 3650:
+        raise ValueError("expires_days must be between 1 and 3650 (or null for no expiry)")
     tok = "p1_" + secrets.token_urlsafe(32)
-    tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes) VALUES(?,?,?,?)",
-                     (name.strip() or "token", tok[:10], hash_token(tok), " ".join(sorted(set(scopes)))))
-    return {"id": tid, "token": tok, "prefix": tok[:10], "scopes": sorted(set(scopes))}
+    exp = ((dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=expires_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+           if expires_days else None)
+    tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes,expires_at) VALUES(?,?,?,?,?)",
+                     (name.strip() or "token", tok[:10], hash_token(tok), " ".join(sorted(set(scopes))), exp))
+    return {"id": tid, "token": tok, "prefix": tok[:10], "scopes": sorted(set(scopes)), "expires_at": exp}
 
 
 class Caller:
@@ -52,7 +56,8 @@ class Caller:
 def caller(authorization: str = Header(None, description="Bearer p1_…")) -> Caller:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "missing bearer token")
-    row = db.query("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL",
+    row = db.query("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL "
+                   "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
                    (hash_token(authorization[7:].strip()),), one=True)
     if not row:
         raise HTTPException(401, "invalid or revoked token")
@@ -328,13 +333,13 @@ def get_invoice(iid: int, c: Caller = Depends(reader)):
 @api.get("/invoices/{iid}/ledes", response_class=PlainTextResponse, summary="LEDES 1998B")
 def get_invoice_ledes(iid: int, c: Caller = Depends(reader)):
     services.get_invoice(iid, lines=False)
-    return PlainTextResponse(billing.invoice_ledes(iid))
+    return PlainTextResponse(billing.stored_ledes(iid))
 
 
 @api.get("/invoices/{iid}/html", response_class=HTMLResponse, summary="Printable invoice")
 def get_invoice_html(iid: int, c: Caller = Depends(reader)):
     services.get_invoice(iid, lines=False)
-    return HTMLResponse(billing.invoice_html(iid))
+    return HTMLResponse(billing.stored_html(iid))
 
 
 @api.post("/invoices", status_code=201, summary="Invoice a client's unbilled time for a period")
@@ -343,9 +348,10 @@ def post_invoice(body: InvoiceIn, idempotency_key: str | None = Header(None), c:
         idempotency_key, c, 201, services.create_invoice(body.client_id, body.matter_id, body.start, body.end))
 
 
-@api.delete("/invoices/{iid}", status_code=204, summary="Void an invoice (its time returns to unbilled)")
-def delete_invoice(iid: int, c: Caller = Depends(writer)):
-    services.void_invoice(iid)
+@api.delete("/invoices/{iid}", status_code=204,
+            summary="Void an invoice (kept on record as VOID; its time returns to unbilled)")
+def delete_invoice(iid: int, reason: str | None = None, c: Caller = Depends(writer)):
+    services.void_invoice(iid, reason)
     return Response(status_code=204)
 
 
@@ -370,6 +376,10 @@ def list_emails(status: str | None = Query(None, pattern="^(new|logged|ignored)$
                     f"m.id=e.matter_id WHERE {' AND '.join(w)} ORDER BY e.id LIMIT ?", a + [limit + 1])
     more = len(rows) > limit
     rows = rows[:limit]
+    from . import audit, crypto
+    for r in rows:
+        crypto.dec_row(r, "body_text", "snippet")
+    audit.log("email.listed_via_api", count=len(rows), include_body=include_body)
     return {"data": rows, "has_more": more, "next_after_id": rows[-1]["id"] if more else None}
 
 
@@ -417,6 +427,8 @@ def export_endpoint(format: str = Query("json", pattern="^(json|csv|xlsx|zip|led
                     c: Caller = Depends(reader)):
     f = {"client_id": client_id, "matter_id": matter_id, "start": start, "end": end, "billed": billed,
          "updated_since": _norm_since(updated_since)}
+    from . import audit
+    audit.log("export.downloaded", format=format, entity=entity, preset=preset, **{k: v for k, v in f.items() if v})
     return render_export(format, entity, preset, f)
 
 

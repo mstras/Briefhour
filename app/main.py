@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, api_v1, billing, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
+from . import ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
@@ -24,7 +24,14 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 @asynccontextmanager
 async def lifespan(app):
+    if not APP_PASSWORD and os.environ.get("ALLOW_NO_PASSWORD") != "1":
+        raise RuntimeError("APP_PASSWORD is required (PointOne holds privileged client email). "
+                           "Set ALLOW_NO_PASSWORD=1 only for local testing.")
     db.init()
+    crypto.key_bytes()
+    audit.log("app.started", actor="system")
+    if os.environ.get("DISABLE_RETENTION_JOB") != "1":
+        retention.start_daily()
     if os.environ.get("DISABLE_POLLER") != "1":
         imap_sync.start_background()
     if os.environ.get("DISABLE_WEBHOOK_WORKER") != "1":
@@ -37,13 +44,33 @@ app = FastAPI(title="PointOne", lifespan=lifespan, docs_url=None, redoc_url=None
 
 
 @app.middleware("http")
-async def require_login(request: Request, call_next):
+async def guard(request: Request, call_next):
     p = request.url.path
-    protected = (p.startswith("/api/") and not p.startswith("/api/v1")) or p.startswith("/invoices/")
-    if APP_PASSWORD and protected and p not in ("/api/login", "/api/health"):
-        if not request.session.get("auth"):
-            return JSONResponse({"detail": "login required"}, status_code=401)
-    return await call_next(request)
+    audit.ip_var.set(request.client.host if request.client else None)
+    if p.startswith("/api/v1"):
+        tok = (request.headers.get("authorization") or "")[7:].strip()
+        row = db.query("SELECT id, name FROM api_tokens WHERE token_hash=?", (api_v1.hash_token(tok),), one=True) if tok else None
+        audit.actor_var.set(f"api:{row['name']}#{row['id']}" if row else "api:anonymous")
+        resp = await call_next(request)
+        if not p.startswith(("/api/v1/docs", "/api/v1/openapi")):
+            # access log for integrations: method, path and outcome (query values are not recorded)
+            audit.log("api.request", method=request.method, path=p, status=resp.status_code,
+                      params=sorted(request.query_params.keys()) or None)
+    else:
+        audit.actor_var.set("user")
+        protected = p.startswith("/api/") or p.startswith("/invoices/")
+        if protected and request.method in ("POST", "PUT", "PATCH", "DELETE") and not security.origin_ok(request.headers):
+            resp = JSONResponse({"detail": "cross-site request blocked"}, status_code=403)
+        elif (APP_PASSWORD and protected and p not in ("/api/login", "/api/health")
+              and not security.session_valid(request.session, request.headers.get("x-background") == "1")):
+            if request.session.get("auth"):
+                request.session.clear()
+                audit.log("session.expired")
+            resp = JSONResponse({"detail": "login required"}, status_code=401)
+        else:
+            resp = await call_next(request)
+    security.apply_headers(p, resp.headers)
+    return resp
 
 
 # added after the auth middleware so it wraps it (session is available inside)
@@ -59,15 +86,33 @@ class Login(BaseModel):
 
 @app.post("/api/login")
 def login(body: Login, request: Request):
-    if not APP_PASSWORD or hmac.compare_digest(body.password, APP_PASSWORD):
-        request.session["auth"] = True
+    ip = request.client.host if request.client else "?"
+    wait = security.locked_for(ip)
+    if wait:
+        audit.log("login.locked_out")
+        raise HTTPException(429, f"Too many attempts. Try again in {wait // 60 + 1} minutes.")
+    if not APP_PASSWORD or security.check_password(body.password):
+        security.clear_fails(ip)
+        security.start_session(request.session)
+        audit.log("login.succeeded")
         return {"ok": True}
+    security.record_fail(ip)
+    audit.log("login.failed")
     raise HTTPException(401, "Wrong password")
 
 
 @app.post("/api/logout")
 def logout(request: Request):
     request.session.clear()
+    audit.log("logout")
+    return {"ok": True}
+
+
+@app.post("/api/logout-everywhere")
+def logout_everywhere(request: Request):
+    security.bump_epoch()
+    request.session.clear()
+    audit.log("session.revoked_all")
     return {"ok": True}
 
 
@@ -166,6 +211,7 @@ def patch_folder(fid: int, p: FolderPatch):
     elif "client_id" in sent:
         db.execute("UPDATE folders SET client_id=?, matter_id=?, map_source='manual' WHERE id=?",
                    (p.client_id, p.matter_id if p.client_id else None, fid))
+    audit.log("folder.updated", "folder", fid, path=f["path"], **{k: v for k, v in sent.items()})
     if p.reset_sync:
         db.execute("UPDATE folders SET sync=NULL WHERE id=?", (fid,))
     elif p.sync is not None:
@@ -302,7 +348,10 @@ def list_emails(status: str = "new", client_id: int | None = None, folder: str =
     sql = (f"SELECT {EMAIL_COLS} FROM emails e LEFT JOIN clients c ON c.id=e.client_id "
            f"LEFT JOIN matters m ON m.id=e.matter_id {'WHERE ' + ' AND '.join(where) if where else ''} "
            "ORDER BY e.sent_at DESC LIMIT ? OFFSET ?")
-    return db.query(sql, args + [min(limit, 500), offset])
+    rows = db.query(sql, args + [min(limit, 500), offset])
+    for r in rows:
+        r["snippet"] = crypto.dec(r["snippet"])
+    return rows
 
 
 def suggest_tenths(word_count: int, direction: str) -> int:
@@ -318,6 +367,8 @@ def get_email(eid: int):
                  (eid,), one=True)
     if not e:
         raise HTTPException(404)
+    crypto.dec_row(e, "body_text", "snippet")
+    audit.log("email.viewed", "email", eid)
     e["suggested_tenths"] = suggest_tenths(e["word_count"], e["direction"])
     e["counterparties"] = matching.counterparties(e["direction"], e["from_addr"] or "", e["to_addrs"] or "", e["cc_addrs"] or "")
     e["thread"] = db.query("SELECT id, subject, sent_at, from_addr, direction, status FROM emails "
@@ -352,8 +403,13 @@ def patch_email(eid: int, p: EmailPatch):
 @app.post("/api/transcribe")
 def transcribe(audio: UploadFile = File(...), email_id: int | None = Form(None), polish: bool = Form(True)):
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-        tmp.write(audio.file.read())
+    if suffix.lower() not in (".webm", ".m4a", ".mp4", ".ogg", ".wav", ".mp3", ".aac"):
+        raise HTTPException(400, "unsupported audio type")
+    data = audio.file.read(security.env_int("MAX_AUDIO_MB", 25) * 1024 * 1024 + 1)
+    if len(data) > security.env_int("MAX_AUDIO_MB", 25) * 1024 * 1024:
+        raise HTTPException(413, "recording too large")
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:  # audio is deleted as soon as it's transcribed
+        tmp.write(data)
         tmp.flush()
         try:
             text = dictation.transcribe(tmp.name)
@@ -395,9 +451,10 @@ def _ai_guard():
 @app.post("/api/ai/suggest/{eid}")
 def ai_suggest(eid: int):
     _ai_guard()
-    e = db.query("SELECT * FROM emails WHERE id=?", (eid,), one=True)
+    e = crypto.dec_row(db.query("SELECT * FROM emails WHERE id=?", (eid,), one=True), "body_text", "snippet")
     if not e:
         raise HTTPException(404)
+    audit.log("ai.suggest", "email", eid, provider=ai.provider())
     thread = db.query("SELECT COUNT(*) n FROM emails WHERE thread_key=? AND thread_key!='' AND id!=?",
                       (e["thread_key"], eid), one=True)["n"]
     try:
@@ -515,15 +572,16 @@ def create_invoice(body: InvoiceIn):
 
 
 @app.delete("/api/invoices/{iid}")
-def void_invoice(iid: int):
-    _svc(services.void_invoice, iid)
+def void_invoice(iid: int, reason: str | None = None):
+    _svc(services.void_invoice, iid, reason)
     return {"ok": True}
 
 
 @app.get("/invoices/{iid}.html", response_class=HTMLResponse)
 def invoice_html(iid: int):
     try:
-        return billing.invoice_html(iid)
+        audit.log("invoice.viewed", "invoice", iid)
+        return billing.stored_html(iid)
     except KeyError:
         raise HTTPException(404)
 
@@ -532,7 +590,8 @@ def invoice_html(iid: int):
 def invoice_ledes(iid: int):
     try:
         num = db.query("SELECT number FROM invoices WHERE id=?", (iid,), one=True)["number"]
-        return Response(billing.invoice_ledes(iid), media_type="text/plain",
+        audit.log("invoice.ledes_downloaded", "invoice", iid)
+        return Response(billing.stored_ledes(iid), media_type="text/plain",
                         headers={"Content-Disposition": f'attachment; filename="invoice-{num}.txt"'})
     except (KeyError, TypeError):
         raise HTTPException(404)
@@ -547,6 +606,7 @@ def export_download(format: str = "json", entity: str = "time_entries", preset: 
         raise HTTPException(400, "unknown format")
     f = {"client_id": client_id, "matter_id": matter_id, "start": start, "end": end,
          "billed": billed if billed in ("billed", "unbilled") else None}
+    audit.log("export.downloaded", format=format, entity=entity, preset=preset, **{k: v for k, v in f.items() if v})
     return api_v1.render_export(format, entity, preset, f)
 
 
@@ -569,31 +629,36 @@ def put_presets(body: PresetsIn):
         export.save_presets(body.custom)
     except ValueError as ex:
         raise HTTPException(400, str(ex))
+    audit.log("export.presets_saved", presets=list(body.custom))
     return {"ok": True}
 
 
 # ---------- API tokens (UI) ----------
 @app.get("/api/tokens")
 def list_tokens():
-    return db.query("SELECT id, name, prefix, scopes, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY id DESC")
+    return db.query("SELECT id, name, prefix, scopes, created_at, last_used_at, revoked_at, expires_at FROM api_tokens ORDER BY id DESC")
 
 
 class TokenIn(BaseModel):
     name: str
     scopes: list[str]
+    expires_days: int | None = 365
 
 
 @app.post("/api/tokens")
 def create_token(body: TokenIn):
     try:
-        return api_v1.create_token(body.name, body.scopes)  # the only time the token is shown
+        t = api_v1.create_token(body.name, body.scopes, body.expires_days)  # the only time the token is shown
     except ValueError as ex:
         raise HTTPException(400, str(ex))
+    audit.log("api_token.created", "api_token", t["id"], name=body.name, scopes=body.scopes, expires_at=t["expires_at"])
+    return t
 
 
 @app.delete("/api/tokens/{tid}")
 def revoke_token(tid: int):
     db.execute("UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND revoked_at IS NULL", (tid,))
+    audit.log("api_token.revoked", "api_token", tid)
     return {"ok": True}
 
 
@@ -614,7 +679,7 @@ def _check_hook(w: WebhookIn):
 
 @app.get("/api/webhooks")
 def list_webhooks():
-    hooks = db.query("SELECT id, url, events, active, created_at, substr(secret,1,10)||'…' secret_hint FROM webhooks ORDER BY id")
+    hooks = db.query("SELECT id, url, events, active, created_at FROM webhooks ORDER BY id")
     stats = {r["webhook_id"]: r for r in db.query(
         "SELECT webhook_id, SUM(status='delivered') ok, SUM(status='failed') failed, SUM(status='pending') pending, "
         "MAX(created_at) last FROM webhook_deliveries GROUP BY webhook_id")}
@@ -628,7 +693,8 @@ def create_webhook(w: WebhookIn):
     _check_hook(w)
     secret = webhooks.new_secret()
     wid = db.execute("INSERT INTO webhooks(url,secret,events,active) VALUES(?,?,?,?)",
-                     (w.url.strip(), secret, " ".join(w.events) or "*", int(w.active)))
+                     (w.url.strip(), crypto.enc(secret), " ".join(w.events) or "*", int(w.active)))
+    audit.log("webhook.created", "webhook", wid, url=w.url.strip(), events=w.events)
     return {"id": wid, "secret": secret}  # shown once
 
 
@@ -642,6 +708,7 @@ def update_webhook(wid: int, w: WebhookIn):
 @app.delete("/api/webhooks/{wid}")
 def delete_webhook(wid: int):
     db.execute("DELETE FROM webhooks WHERE id=?", (wid,))
+    audit.log("webhook.deleted", "webhook", wid)
     return {"ok": True}
 
 
@@ -666,6 +733,103 @@ def webhook_deliveries(wid: int):
 def retry_delivery(did: int):
     webhooks.redeliver(did)
     return {"ok": True}
+
+
+# ---------- compliance: retention, holds, privacy requests, audit, backups ----------
+@app.get("/api/compliance")
+def compliance():
+    return {"checklist": security.checklist(), "policy": retention.policy(),
+            "retention_last_run": db.get_setting("retention_last_run"), "preview": retention.run(dry_run=True),
+            "holds": db.query("SELECT 'client' entity, id, name, legal_hold_reason reason, legal_hold_at at FROM clients "
+                              "WHERE legal_hold=1 UNION ALL SELECT 'matter', m.id, c.name || ' · ' || m.name, "
+                              "m.legal_hold_reason, m.legal_hold_at FROM matters m JOIN clients c ON c.id=m.client_id "
+                              "WHERE m.legal_hold=1"),
+            "backup_last": db.get_setting("backup_last"), "session_idle_minutes": security.env_int("SESSION_IDLE_MINUTES", 30)}
+
+
+@app.post("/api/retention/run")
+def retention_run():
+    return retention.run(dry_run=False, actor="user")
+
+
+class DestroyIn(BaseModel):
+    confirm: str
+
+
+@app.post("/api/retention/destroy-billing")
+def retention_destroy(body: DestroyIn):
+    try:
+        return retention.destroy_expired_billing(body.confirm, actor="user")
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+
+
+class HoldIn(BaseModel):
+    entity: str
+    id: int
+    on: bool
+    reason: str | None = None
+
+
+@app.post("/api/legal-hold")
+def legal_hold(body: HoldIn):
+    if body.entity not in ("client", "matter"):
+        raise HTTPException(400, "entity must be client or matter")
+    try:
+        retention.set_hold(body.entity, body.id, body.on, body.reason)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    return {"ok": True}
+
+
+@app.post("/api/privacy/erase-client/{cid}")
+def erase_client(cid: int, dry_run: bool = True):
+    try:
+        return retention.erase_client(cid, dry_run=dry_run, actor="user")
+    except KeyError:
+        raise HTTPException(404)
+    except PermissionError as ex:
+        raise HTTPException(409, str(ex))
+
+
+@app.get("/api/audit")
+def audit_list(limit: int = 100, before_id: int | None = None, action: str = ""):
+    w, a = [], []
+    if before_id:
+        w.append("id < ?"); a.append(before_id)
+    if action:
+        w.append("action LIKE ?"); a.append(action + "%")
+    return db.query(f"SELECT id, at, actor, ip, action, entity, entity_id, detail FROM audit_log "
+                    f"{'WHERE ' + ' AND '.join(w) if w else ''} ORDER BY id DESC LIMIT ?", a + [min(limit, 500)])
+
+
+@app.get("/api/audit/verify")
+def audit_verify():
+    return audit.verify()
+
+
+@app.get("/api/audit.csv")
+def audit_csv():
+    audit.log("audit.exported")
+    rows = db.query("SELECT id, at, actor, ip, action, entity, entity_id, detail, prev_hash, hash FROM audit_log ORDER BY id")
+    return Response(export.to_csv(rows), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="pointone-audit-log.csv"'})
+
+
+class BackupIn(BaseModel):
+    passphrase: str
+
+
+@app.post("/api/backup")
+def backup(body: BackupIn):
+    try:
+        blob = security.make_backup(body.passphrase)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    audit.log("backup.downloaded", size=len(blob))
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    return Response(blob, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="pointone-backup-{stamp}.p1bk"'})
 
 
 app.mount("/api/v1", api_v1.api)

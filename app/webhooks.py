@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from . import db
+from . import crypto, db
 
 log = logging.getLogger("webhooks")
 EVENTS = ["client.created", "client.updated", "matter.created", "matter.updated",
@@ -89,7 +89,7 @@ def run_due(limit: int = 50) -> int:
                    "WHERE d.status='pending' AND d.next_at <= datetime('now') AND h.active=1 ORDER BY d.id LIMIT ?",
                    (limit,))
     for d in due:
-        _deliver(d, {"url": d["url"], "secret": d["secret"]})
+        _deliver(d, {"url": d["url"], "secret": crypto.dec(d["secret"])})
     return len(due)
 
 

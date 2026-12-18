@@ -156,3 +156,13 @@ dialog#aiDlg { width: min(620px, 94vw); }
   nav button { padding: 6px 7px; }
   .ai-badge { display: none; }
 }
+
+/* compliance */
+.checklist { list-style: none; margin: 0 0 10px; padding: 0; }
+.checklist li { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.checklist .ck { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; flex: none; border: 1px solid currentColor; font-size: 12px; }
+.checklist li.lvl-critical { background: #fdecea; margin: 0 -14px; padding: 6px 14px; }
+@media (prefers-color-scheme: dark) { .checklist li.lvl-critical { background: #3a1f1d; } }
+button.small, .button.small { font-size: 12px; padding: 3px 8px; }
+.client-card h3 .row { gap: 6px; }
+.client-card h3 .linkbtn { font-size: 12px; font-weight: 600; }
