@@ -20,6 +20,35 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 <sub>Screenshots use fictional sample data.</sub>
 
+## Individual accounts
+
+Each person at the firm signs in with their own email and password, sees only their own mailbox, and records time under their own timekeeper ID and rate.
+
+<img src="docs/screenshots/users.png" alt="Users: roles, timekeepers, rates, two-factor status">
+
+| Role | Own mailbox & time | Everyone's time | Clients | Invoices & exports | Legal holds | Users, security, audit, integrations |
+|---|---|---|---|---|---|---|
+| **Administrator** | ✓ | view + edit | manage | ✓ | ✓ | ✓ |
+| **Attorney** | ✓ | view | manage | ✓ | ✓ | |
+| **Paralegal / staff** | ✓ | | view | | | |
+| **Billing** | (no mailbox) | view + edit | manage | ✓ | | |
+
+- **Mailboxes are private.** Nobody, administrators included, can open another user's email. If two people are copied on the same message, each gets their own copy. Each user connects their own mailbox (IMAP or Microsoft 365) under **Settings → My account**.
+- **Timekeepers.** Each entry records who did the work. Rates come from the matter, then the client, then the timekeeper's standard rate, then `DEFAULT_RATE`. Invoices show initials on each line plus a **timekeeper summary**, and the LEDES file carries each line's timekeeper ID, name and class (PT, AS, OC, PL, LA).
+- **Sign-in security:**
+  - Passwords are stored as scrypt hashes and must be at least 12 characters, not common, and not contain the user's email name.
+  - Each account locks after 5 failed attempts.
+  - Two-factor uses an authenticator app (TOTP with a QR code). Codes can't be replayed, and each user gets 10 single-use recovery codes.
+  - An administrator can **require two-factor for everyone**. Anyone without it is then sent straight to setup.
+- **Administration:** add users (each gets a temporary password they must change at first sign-in), change roles, set timekeeper IDs and rates, reset passwords or two-factor, unlock accounts, sign a user out everywhere, or deactivate them (their time and invoices are kept). The last active administrator can't be removed.
+- **Accountability:** the audit trail records the person behind every action (`user:bob@firm.com`), including access attempts that were refused.
+- **Upgrading from 0.4:** the existing password becomes the first administrator's (email from `ADMIN_EMAIL`, or `IMAP_USER`). Their mailbox settings, email, time and API tokens carry over.
+
+<table><tr>
+<td width="50%"><img src="docs/screenshots/mfa-setup.png" alt="Setting up two-factor"><br><sub><b>My account</b> — two-factor setup, password, sign-out</sub></td>
+<td width="50%"><img src="docs/screenshots/invoice.png" alt="Invoice with timekeeper initials and summary"><br><sub><b>Invoice</b> — per-line timekeeper and summary</sub></td>
+</tr></table>
+
 ## Workflow
 
 1. **Folders** on the left mirror the mailbox. Client and matter folders show a green dot and their counts of emails still to bill.
@@ -138,7 +167,7 @@ PointOne holds privileged client communications, so it's built around a lawyer's
 - **Legal hold:** a hold on a client or matter blocks every purge, deletion and erasure.
 - **Privacy requests:** each client has a data export and an "Erase…" option. Erasing removes email content and keeps the billing records the law requires, showing the date they can be destroyed.
 - **Audit trail:** append-only and hash-chained, so tampering is detectable. It records logins, email views, exports, API calls, holds, retention runs and every billing change. You can download it, and Settings checks its integrity.
-- **Access control:** the app requires a password to start. Five failed logins lock out the address; sessions end after 30 idle minutes; one button signs out all devices. API tokens expire.
+- **Access control:** individual accounts with least-privilege roles and private mailboxes. Two-factor can be required for everyone. Accounts lock after 5 failed logins; sessions end after 30 idle minutes; one button signs out all devices. API tokens expire.
 - **Hardened web layer:** strict CSP with no inline script, HSTS, `no-store` on all data, a cross-site request check, and upload limits.
 - **Encrypted backups:** a passphrase-sealed snapshot plus a restore tool.
 - **Security checklist:** Settings flags anything weak, such as the password, HTTPS, where the key is kept, how recent the last backup is, and whether AI data leaves the server.
@@ -185,12 +214,13 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -
 | Endpoint | |
 |---|---|
 | `GET /` | API version, server time, your token's scopes |
+| `GET /timekeepers` | People who record time (use their `id`/`uid` as `user_id`/`user_uid` on entries) |
 | `GET/POST /clients`, `GET/PATCH /clients/{id}` | |
 | `GET/POST /matters`, `GET/PATCH /matters/{id}` | |
 | `GET/POST /time-entries`, `GET/PATCH/DELETE /time-entries/{id}` | Billed entries are read-only |
 | `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST invoices unbilled time for a period; DELETE voids |
 | `GET /invoices/{id}/ledes`, `/invoices/{id}/html` | |
-| `GET /emails` | Metadata; `include_body=true` needs the `emails` scope |
+| `GET /emails` | The token owner's own mailbox only; `include_body=true` needs the `emails` scope |
 | `GET /changes?since=` | Everything changed since a point in time, plus deletions and `next_since` |
 | `GET /deleted?since=` | Deletion tombstones |
 | `GET /export?format=json\|csv\|xlsx\|zip\|ledes\|preset` | Same as the UI exports |
@@ -227,7 +257,7 @@ A failed delivery is retried with backoff (30 seconds, then 1, 2, 4… minutes, 
 ## Deploy
 
 ```bash
-cp .env.example .env           # APP_PASSWORD (required), SECRET_KEY, IMAP + firm details
+cp .env.example .env           # ADMIN_EMAIL + APP_PASSWORD (first admin), SECRET_KEY, firm details
 mkdir -p data secrets
 python3 -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())" > secrets/data.key
 sudo chown -R 1000:1000 data secrets && chmod 600 secrets/data.key   # the container runs as uid 1000
@@ -236,6 +266,8 @@ docker compose up -d --build   # data is kept in ./data; the encryption key is m
 docker compose --profile llm up -d
 docker exec pointone-ollama ollama pull llama3.2:3b
 ```
+
+Then sign in as the administrator and turn on two-factor (Settings → My account). Add your colleagues in Settings → Users, and remove `APP_PASSWORD` from `.env`: it's used only on the first start. Each person connects their own mailbox under Settings → My account.
 
 Open it through your HTTPS reverse proxy (Caddy, Traefik, nginx, a tunnel) pointed at port 8787. HTTPS is required: the session cookie is HTTPS-only, and browsers only allow the microphone on secure origins. For a quick LAN test over plain HTTP, set `COOKIE_SECURE=0` (the security checklist will flag it).
 
@@ -250,12 +282,14 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 
 | table | what |
 |---|---|
+| `users` | email, name, role, scrypt password hash, encrypted TOTP secret, timekeeper ID/class/rate, lockout and session state |
+| `mailboxes` | one per user: server, sign-in method, encrypted password or Microsoft refresh token, sync settings and status |
 | `clients` | name, code (LEDES CLIENT_ID), default rate |
 | `matters` | per client: name, firm number, client's matter id, rate override |
 | `folders` | server name (raw and decoded), type (inbox, sent, junk…), sync override, mapped client and matter, and how the mapping was set (pattern or manual) |
 | `match_rules` | `jane@acme.com` or `@acme.com` → client (+ optional matter) |
-| `emails` | IMAP copy: headers, text body, folder, direction in/out, thread key, client/matter, status new/logged/ignored |
-| `time_entries` | client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
+| `emails` | per-user IMAP copy: headers, encrypted body, folder, direction in/out, thread key, client/matter, status new/logged/ignored |
+| `time_entries` | timekeeper (user), client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
 | `invoices` | number `YYYY-NNNN`, client, optional matter, period, total. Voiding returns its entries to unbilled. |
 | `ai_log` | time, feature, provider, model, characters sent, success. No content. |
 | `audit_log` | append-only, hash-chained trail of who did what, when, from where |
@@ -275,7 +309,8 @@ SQLite and Whisper always run on your own server. Email text leaves it only if y
 Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`, which publishes `ghcr.io/<owner>/pointone` for amd64 and arm64. To use it instead of building locally, set `POINTONE_IMAGE=ghcr.io/<owner>/pointone:latest` and run `docker compose pull && docker compose up -d`.
 
 ## Roadmap
-- Individual user accounts with roles and MFA (today: one shared login, ideally behind your proxy's SSO)
+- Single sign-on (OIDC / SAML) and WebAuthn passkeys
+- Per-matter rates for individual timekeepers
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
 - Multiple timekeepers (attorney + paralegal) with per-person rates
 - Ready-made connectors for QuickBooks / Clio on top of the API

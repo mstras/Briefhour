@@ -13,6 +13,8 @@ let emails = [];
 let folderList = [];
 let selFolder = "";
 let AI = { enabled: false };
+let ME = null;
+const can = (p) => !!ME && ME.perms.includes(p);
 let current = null; // email detail
 let selTenths = null;
 
@@ -26,8 +28,13 @@ async function api(path, opts = {}) {
   if (opts.bg) { o.headers["X-Background"] = "1"; delete o.bg; }
   if (o.body && !(o.body instanceof FormData)) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
   const r = await fetch(path, o);
-  if (r.status === 401 && path !== "/api/login") { $("#login").classList.remove("hidden"); $("#loginForm").password.focus(); throw new Error("login required"); }
-  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  if (r.status === 401 && !path.startsWith("/api/login")) { showAuth("login"); throw new Error("login required"); }
+  if (!r.ok) {
+    let m = r.statusText, code = null;
+    try { const j = await r.json(); m = j.detail || m; code = j.code; } catch {}
+    if (r.status === 403 && (code === "password_change" || code === "mfa_enroll")) showAuth(code);
+    throw new Error(m);
+  }
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
 }
 
@@ -36,7 +43,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.data
 function showTab(name) {
   $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
-  ({ inbox: () => { loadFolders(); loadEmails(); }, time: loadEntries, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.();
+  Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadEntries, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.()).catch(() => {});
 }
 
 // ---------- clients cache / selects ----------
@@ -175,7 +182,7 @@ function renderDetail() {
     <div class="assign">
       <select id="dClient">${clientOptions(e.client_id)}</select>
       <select id="dMatter"></select>
-      <select id="dRemember"><option value="">Don't remember</option>${remember.map((r) => `<option value="${esc(r)}">Always: ${esc(r)}</option>`).join("")}</select>
+      <select id="dRemember" class="${can("clients.manage") ? "" : "hidden"}"><option value="">Don't remember</option>${remember.map((r) => `<option value="${esc(r)}">Always: ${esc(r)}</option>`).join("")}</select>
       <button class="ghost" id="dAssign">Assign</button>
     </div>
     <div class="body">${esc(e.body_text || e.snippet)}</div>
@@ -308,11 +315,12 @@ async function toggleRecording() {
 }
 
 // ---------- time tab ----------
-["#tClient", "#tUnbilled", "#tStart", "#tEnd"].forEach((s) => $(s).addEventListener("change", loadEntries));
+["#tClient", "#tUser", "#tUnbilled", "#tStart", "#tEnd"].forEach((s) => $(s).addEventListener("change", loadEntries));
 function entryParams() {
   const p = new URLSearchParams();
   if ($("#tUnbilled").checked) p.set("unbilled", "true");
   if ($("#tClient").value) p.set("client_id", $("#tClient").value);
+  if ($("#tUser").value) p.set("user_id", $("#tUser").value);
   if ($("#tStart").value) p.set("start", $("#tStart").value);
   if ($("#tEnd").value) p.set("end", $("#tEnd").value);
   return p;
@@ -325,10 +333,10 @@ async function loadEntries() {
   $("#tSummary").textContent = `${entries.length} entries · ${hrs(tt)} hours · ${money(tc)}`;
   $("#tRows").innerHTML = entries.map((e) => `<tr>
     <td>${esc(e.work_date)}</td>
-    <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}</td>
+    <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(e.user_name || "—")}</div>` : ""}</td>
     <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag">#${esc(e.invoice_number)}</span>` : ""}${e.email_subject ? `<div class="muted small">✉ ${esc(e.email_subject)}</div>` : ""}</td>
     <td class="num">${hrs(e.tenths)}</td><td class="num">${money(e.amount_cents)}</td>
-    <td class="num">${e.invoice_id ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button> <button class="linkbtn" data-del="${e.id}">✕</button>`}</td></tr>`).join("");
+    <td class="num">${e.invoice_id || !(e.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button> <button class="linkbtn" data-del="${e.id}">✕</button>`}</td></tr>`).join("");
 }
 $("#tRows").addEventListener("click", async (ev) => {
   const ed = ev.target.dataset.edit, del = ev.target.dataset.del;
@@ -367,6 +375,9 @@ $("#tReviewOut").addEventListener("click", async (ev) => {
 function editEntry(e) {
   const dlg = $("#entryDlg"), f = $("#entryForm");
   $("#entryTitle").textContent = e ? "Edit time entry" : "Manual time entry (call, meeting, drafting)";
+  $("#entryTkWrap").classList.toggle("hidden", !can("time.edit_all"));
+  f.user_id.innerHTML = TKS.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  f.user_id.value = e?.user_id || $("#tUser").value || ME.id;
   f.client_id.innerHTML = clientOptions(e?.client_id || $("#tClient").value);
   fillMatters(f.matter_id, f.client_id.value, false, e?.matter_id || "");
   f.client_id.onchange = () => fillMatters(f.matter_id, f.client_id.value);
@@ -376,7 +387,7 @@ function editEntry(e) {
   f.task_code.value = e?.task_code || ""; f.activity_code.value = e?.activity_code || "";
   dlg.onclose = async () => {
     if (dlg.returnValue !== "ok") return;
-    const body = { client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, work_date: f.work_date.value,
+    const body = { ...(can("time.edit_all") ? { user_id: +f.user_id.value } : {}), client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, work_date: f.work_date.value,
       tenths: Math.round(parseFloat(f.hours.value) * 10), narrative: f.narrative.value, task_code: f.task_code.value || null,
       activity_code: f.activity_code.value || null, email_id: e?.email_id || null };
     try { await api(e ? "/api/entries/" + e.id : "/api/entries", { method: e ? "PUT" : "POST", body }); toast("Saved"); loadEntries(); }
@@ -399,21 +410,21 @@ function renderClients() {
       <h3>${esc(c.name)} ${c.code ? `<span class="muted small">${esc(c.code)}</span>` : ""}
         ${c.legal_hold ? `<span class="tag none" title="${esc(c.legal_hold_reason || "")}">⚖ Legal hold</span>` : ""}
         <span style="float:right" class="row">
-          <button class="ghost small" data-hold="client" data-on="${c.legal_hold ? 0 : 1}" data-id="${c.id}">${c.legal_hold ? "Release hold" : "Legal hold"}</button>
-          <a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>
-          <button class="linkbtn" data-erase="${c.id}">Erase…</button>
+          ${can("legal_hold") ? `<button class="ghost small" data-hold="client" data-on="${c.legal_hold ? 0 : 1}" data-id="${c.id}">${c.legal_hold ? "Release hold" : "Legal hold"}</button>` : ""}
+          ${can("export") ? `<a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>` : ""}
+          ${can("admin") ? `<button class="linkbtn" data-erase="${c.id}">Erase…</button>` : ""}
         </span></h3>
       <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}</div>
       <div class="cols">
         <div><strong class="small">Matters</strong>
           <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
             ${m.legal_hold ? ` <span class="tag none" title="${esc(m.legal_hold_reason || "")}">⚖ hold</span>` : ""}
-            <button class="linkbtn" style="color:var(--muted)" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button></li>`).join("") || '<li class="muted">none</li>'}</ul>
-          <form class="inline-form addMatter"><input name="name" placeholder="Matter name" required><input name="number" placeholder="No." style="width:80px"><input name="rate" type="number" step="0.01" placeholder="Rate" style="width:80px"><button class="ghost">Add</button></form>
+            ${!can("legal_hold") ? "" : `<button class="linkbtn" style="color:var(--muted)" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button>`}</li>`).join("") || '<li class="muted">none</li>'}</ul>
+          <form class="inline-form addMatter ${can("clients.manage") ? "" : "hidden"}"><input name="name" placeholder="Matter name" required><input name="number" placeholder="No." style="width:80px"><input name="rate" type="number" step="0.01" placeholder="Rate" style="width:80px"><button class="ghost">Add</button></form>
         </div>
         <div><strong class="small">Email rules</strong>
-          <ul>${c.rules.map((r) => `<li>${esc(r.pattern)} <button class="linkbtn" data-rule="${r.id}">✕</button></li>`).join("") || '<li class="muted">none</li>'}</ul>
-          <form class="inline-form addRule"><input name="pattern" placeholder="jane@acme.com or acme.com" required><button class="ghost">Add</button></form>
+          <ul>${c.rules.map((r) => `<li>${esc(r.pattern)} ${can("clients.manage") ? `<button class="linkbtn" data-rule="${r.id}">✕</button>` : ""}</li>`).join("") || '<li class="muted">none</li>'}</ul>
+          <form class="inline-form addRule ${can("clients.manage") ? "" : "hidden"}"><input name="pattern" placeholder="jane@acme.com or acme.com" required><button class="ghost">Add</button></form>
         </div>
       </div>
     </div>`).join("") || `<div class="muted">Add your first client above.</div>`;
@@ -485,19 +496,46 @@ async function loadSettings() {
   const m = s.mail, ms = s.microsoft, a = s.ai;
   const dl = (rows) => `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
   $("#settingsBody").innerHTML = `
-    <div class="card"><h2>Mail</h2>${dl([
-      ["Server", esc(m.host || "not set")], ["Account", esc(m.user || "not set")], ["Sign-in", esc(m.auth)],
-      ["Folders synced", m.folders_mode === "auto" ? "Automatic: Inbox, Sent and client/matter folders (change per folder with ⚙)" : esc(m.folders_mode)],
-      ["First sync window", esc(m.since_days) + " days"], ["Polling", "every " + esc(m.poll_seconds) + " s"],
-      ["Last sync", m.sync.last_error ? `<span class="warn-text">${esc(m.sync.last_error)}</span>` : esc(m.sync.last_run || "never") + (m.sync.folders_synced ? ` · ${m.sync.folders_synced} folders` : "")]])}
-      ${ms.enabled ? `<div id="msBox">${ms.connected ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
-        : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Set MS_CLIENT_ID to connect a Microsoft 365 / Outlook.com mailbox.</span>`}</div>` : ""}
+    <div class="card" id="acctCard"><h2>My account</h2>
+      ${dl([["Name", esc(ME.name)], ["Email", esc(ME.email)], ["Role", esc(ME.role_label)],
+        ["Timekeeper", esc([ME.timekeeper_id, ME.timekeeper_class].filter(Boolean).join(" · ") || "—") + (ME.rate_cents ? ` · ${money(ME.rate_cents)}/hr` : "")],
+        ["Two-factor", ME.mfa_enabled ? `<span class="ok-text">On</span> · ${ME.recovery_codes_left} recovery codes left` : `<span class="warn-text">Off</span>`]])}
+      <div id="mfaArea"></div>
+      <div class="row" style="margin-top:6px">
+        ${ME.mfa_enabled ? `<button class="ghost" id="mfaCodes">New recovery codes</button>${ME.require_mfa ? "" : `<button class="ghost" id="mfaOff">Turn off two-factor</button>`}`
+          : `<button id="mfaOn">Set up two-factor</button>`}
+        <button class="ghost" id="pwChange">Change password</button>
+        <button class="ghost" id="meOut">Sign out my other devices</button>
+        <button class="ghost" id="signOutMe">Sign out</button>
+      </div>
+      <form id="pwInline" class="form-grid hidden" style="margin-top:10px">
+        <label>Current password</label><input type="password" name="current" autocomplete="current-password" required>
+        <label>New password</label><input type="password" name="new" autocomplete="new-password" minlength="12" required>
+        <label>Repeat</label><input type="password" name="new2" autocomplete="new-password" minlength="12" required>
+        <span></span><div><button>Save password</button></div>
+      </form>
     </div>
-    <div class="card"><h2>Folder → client mapping</h2>${dl([
+    ${can("inbox") ? `<div class="card" id="mbCard"><h2>My mailbox</h2>
+      <p class="small muted">PointOne reads your mailbox read-only and only you see its contents — administrators included.</p>
+      <form id="mbForm" class="form-grid">
+        <label>Sign-in</label><select name="auth"><option value="password">IMAP password / app password</option><option value="xoauth2_ms">Microsoft 365 / Outlook.com</option></select>
+        <label>Server</label><input name="host" placeholder="imap.example.com (Microsoft: outlook.office365.com)">
+        <label>Port</label><input name="port" type="number" min="1" max="65535">
+        <label>Mailbox address</label><input name="username" autocomplete="off">
+        <label class="pwrow">Password</label><input class="pwrow" name="password" type="password" autocomplete="new-password">
+        <label>Folders</label><input name="folders_mode" placeholder="auto">
+        <label>First sync (days)</label><input name="since_days" type="number" min="1" max="365">
+        <label>Syncing</label><label class="check"><input type="checkbox" name="active"> On</label>
+        <span></span><div class="row"><button>Save</button><button type="button" class="ghost" id="mbTest">Test connection</button></div>
+      </form>
+      <div id="mbStatus" class="small" style="margin-top:8px"></div>
+      <div id="msBox" style="margin-top:8px"></div>
+    </div>` : ""}
+    ${can("inbox") ? `<div class="card"><h2>Folder → client mapping</h2>${dl([
       ["Pattern", `<code>${esc(s.folders.pattern)}</code>`],
       ["Unknown names", s.folders.auto_create ? "Create the client / matter automatically" : "Ignore (map manually)"]])}
       <div class="small muted">Example: a folder <code>Clients/Acme Logistics/Warehouse lease</code> tags its email to client “Acme Logistics”, matter “Warehouse lease”. Sub-folders inherit. Outlook folders nested under Inbox work too.</div>
-    </div>
+    </div>` : ""}
     <div class="card"><h2>AI ${a.enabled ? '<span class="ok-text small">● on</span>' : '<span class="muted small">off</span>'}</h2>${dl([
       ["Provider", esc(a.provider_label || a.provider || "none")], ["Model", esc(a.model || "—")],
       ["Redaction", a.redact ? "Email addresses, phone and account numbers masked before sending" : "Off"],
@@ -506,6 +544,8 @@ async function loadSettings() {
       ...(a.disabled_reason ? [["Status", `<span class="warn-text">${esc(a.disabled_reason)}</span>`]] : [])])}
       <button class="ghost" data-open-ai-policy>Read the AI data policy</button>
     </div>`;
+  initAccount(ms);
+  if (!can("export") && !can("admin")) return;
   $("#settingsBody").insertAdjacentHTML("beforeend", `
     <div class="card" id="expCard"><h2>Export</h2>
       <div class="inline-form">
@@ -528,7 +568,7 @@ async function loadSettings() {
         <div class="actions"><button class="ghost" id="xPresetSave">Save presets</button></div>
       </details>
     </div>
-    <div class="card"><h2>API tokens</h2>
+    <div class="card" id="tokCard"><h2>API tokens</h2>
       <p class="small muted">For other systems (accounting, practice management, BI). REST API at <code>/api/v1</code> —
         <a href="/api/v1/docs" target="_blank" rel="noopener">interactive docs</a>. Tokens are shown once and stored hashed.</p>
       <div id="tokList"></div>
@@ -542,7 +582,7 @@ async function loadSettings() {
       </div>
       <div id="tokNew"></div>
     </div>
-    <div class="card"><h2>Webhooks</h2>
+    <div class="card" id="hookCard"><h2>Webhooks</h2>
       <p class="small muted">PointOne POSTs signed JSON when time, invoices, clients or matters change, retrying for up to a day.
         Verify <code>X-PointOne-Signature</code> (HMAC-SHA256 of <code>timestamp.body</code>).</p>
       <div id="hookList"></div>
@@ -554,10 +594,10 @@ async function loadSettings() {
       </div>
       <div id="hookNew"></div>
     </div>`);
+  if (!can("export")) $("#expCard").remove();
+  if (!can("admin")) { $("#tokCard").remove(); $("#hookCard").remove(); }
   initIntegrations();
-  initCompliance();
-  $("#msConn")?.addEventListener("click", msConnect);
-  $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect the Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); loadSettings(); } });
+  if (can("admin")) initCompliance().then(initUsers);
 }
 const LVL = { ok: ["✓", "ok-text"], warn: ["!", "warn-text"], critical: ["✕", "warn-text"], info: ["i", "muted"] };
 async function initCompliance() {
@@ -623,7 +663,11 @@ async function initCompliance() {
 }
 
 async function initIntegrations() {
-  // export
+  if (can("export")) await initExport();
+  if (!can("admin")) return;
+  initTokensAndHooks();
+}
+async function initExport() {
   const xc = $("#xClient"); xc.innerHTML = `<option value="">All clients</option>` + clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
   const pr = await api("/api/export/presets");
   $("#xEntity").innerHTML = pr.entities.map((e) => `<option>${e}</option>`).join("");
@@ -640,10 +684,11 @@ async function initIntegrations() {
     let custom; try { custom = JSON.parse($("#xPresets").value || "{}"); } catch (e) { return toast("Not valid JSON: " + e.message, 5000); }
     try { await api("/api/export/presets", { method: "PUT", body: { custom } }); toast("Presets saved"); initIntegrations(); } catch (err) { toast(err.message, 6000); }
   };
-  // tokens
+}
+async function initTokensAndHooks() {
   const toks = await api("/api/tokens");
   $("#tokList").innerHTML = toks.length ? `<table class="grid small"><tr><th>Name</th><th>Token</th><th>Scopes</th><th>Last used</th><th></th></tr>${toks.map((t) => `<tr class="${t.revoked_at ? "muted" : ""}">
-    <td>${esc(t.name)}</td><td><code>${esc(t.prefix)}…</code></td><td>${esc(t.scopes)}</td><td>${esc(t.revoked_at ? "revoked" : t.last_used_at || "never")}${!t.revoked_at && t.expires_at ? `<div class="muted">expires ${esc(t.expires_at.slice(0, 10))}</div>` : ""}</td>
+    <td>${esc(t.name)}${t.owner ? `<div class="muted">by ${esc(t.owner)}</div>` : ""}</td><td><code>${esc(t.prefix)}…</code></td><td>${esc(t.scopes)}</td><td>${esc(t.revoked_at ? "revoked" : t.last_used_at || "never")}${!t.revoked_at && t.expires_at ? `<div class="muted">expires ${esc(t.expires_at.slice(0, 10))}</div>` : ""}</td>
     <td class="num">${t.revoked_at ? "" : `<button class="linkbtn" data-revoke="${t.id}">Revoke</button>`}</td></tr>`).join("")}</table>` : `<div class="small muted">No tokens yet.</div>`;
   $("#tokList").onclick = async (ev) => { const id = ev.target.dataset.revoke; if (id && confirm("Revoke this token? Systems using it will stop working.")) { await api("/api/tokens/" + id, { method: "DELETE" }); initIntegrations(); } };
   $("#tokAdd").onclick = async () => {
@@ -688,6 +733,136 @@ async function initIntegrations() {
   };
 }
 
+// ---------- my account ----------
+function initAccount(ms) {
+  $("#mfaOn")?.addEventListener("click", () => startEnroll($("#mfaArea"), async () => { ME = await api("/api/me"); loadSettings(); }));
+  $("#mfaOff")?.addEventListener("click", async () => {
+    const pw = prompt("Turning off two-factor makes your account easier to break into.\n\nYour password to confirm:"); if (!pw) return;
+    try { await api("/api/me/mfa/disable", { method: "POST", body: { password: pw } }); ME = await api("/api/me"); loadSettings(); toast("Two-factor turned off"); } catch (err) { toast(err.message, 5000); }
+  });
+  $("#mfaCodes")?.addEventListener("click", async () => {
+    const pw = prompt("Your password to create new recovery codes (old ones stop working):"); if (!pw) return;
+    try {
+      const r = await api("/api/me/recovery-codes", { method: "POST", body: { password: pw } });
+      $("#mfaArea").innerHTML = `<p class="small">New recovery codes — save them now:</p><div class="codes">${r.recovery_codes.map((c) => `<div>${esc(c)}</div>`).join("")}</div>`;
+    } catch (err) { toast(err.message, 5000); }
+  });
+  $("#pwChange").onclick = () => $("#pwInline").classList.toggle("hidden");
+  $("#pwInline").onsubmit = async (ev) => {
+    ev.preventDefault(); const f = ev.target;
+    if (f.new.value !== f.new2.value) return toast("The new passwords don't match");
+    try { await api("/api/me/password", { method: "POST", body: { current: f.current.value, new: f.new.value } }); f.reset(); f.classList.add("hidden"); toast("Password changed; other devices were signed out"); }
+    catch (err) { toast(err.message, 5000); }
+  };
+  $("#meOut").onclick = async () => { if (confirm("Sign out of PointOne on every device, including this one?")) { await api("/api/me/sign-out-everywhere", { method: "POST" }); location.reload(); } };
+  $("#signOutMe").onclick = async () => { await api("/api/logout", { method: "POST" }); location.reload(); };
+  if (can("inbox")) initMailbox();
+}
+async function initMailbox() {
+  const m = await api("/api/me/mailbox"), f = $("#mbForm");
+  for (const k of ["auth", "host", "port", "username", "folders_mode", "since_days"]) f[k].value = m[k] ?? "";
+  f.active.checked = m.active;
+  f.password.placeholder = m.password_set ? "•••••••• saved — leave blank to keep" : "app password";
+  const toggle = () => { const ms = f.auth.value === "xoauth2_ms"; $$(".pwrow", f).forEach((x) => x.classList.toggle("hidden", ms)); if (ms && !f.host.value) f.host.value = "outlook.office365.com"; };
+  f.auth.onchange = toggle; toggle();
+  const st = m.status;
+  $("#mbStatus").innerHTML = !st.configured ? `<span class="warn-text">Not set up yet.</span>` : st.last_error ? `<span class="warn-text">Last sync failed: ${esc(st.last_error)}</span>`
+    : `<span class="ok-text">●</span> Last sync ${esc(st.last_run || "pending")} · ${st.imported} messages imported`;
+  const ms = m.microsoft;
+  $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" ? "" : ms.connected ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
+    : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Your administrator needs to set MS_CLIENT_ID first.</span>`;
+  $("#msConn")?.addEventListener("click", msConnect);
+  $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); initMailbox(); } });
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const body = { auth: f.auth.value, host: f.host.value, port: +f.port.value || 993, username: f.username.value, folders_mode: f.folders_mode.value || "auto",
+      since_days: +f.since_days.value || 14, active: f.active.checked, ...(f.password.value ? { password: f.password.value } : {}) };
+    try { await api("/api/me/mailbox", { method: "PUT", body }); f.password.value = ""; toast("Mailbox saved"); initMailbox(); } catch (err) { toast(err.message, 5000); }
+  };
+  $("#mbTest").onclick = async () => {
+    $("#mbStatus").textContent = "Connecting…";
+    try { const r = await api("/api/me/mailbox/test", { method: "POST" }); $("#mbStatus").innerHTML = `<span class="ok-text">✓ Connected — ${r.folders} folders found.</span> Use Sync to import.`; }
+    catch (err) { $("#mbStatus").innerHTML = `<span class="warn-text">${esc(err.message)}</span>`; }
+  };
+}
+
+// ---------- users (admin) ----------
+async function initUsers() {
+  const d = await api("/api/users");
+  const cls = Object.entries(d.classes).map(([k, v]) => `<option value="${k}">${k} · ${esc(v)}</option>`).join("");
+  const clsShort = Object.entries(d.classes).map(([k, v]) => `<option value="${k}" title="${esc(v)}">${k}</option>`).join("");
+  const roles = Object.entries(d.roles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  const card = $("#usersCard") || (() => { $("#secCard").insertAdjacentHTML("afterend", `<div class="card" id="usersCard"></div>`); return $("#usersCard"); })();
+  card.innerHTML = `<h2>Users</h2>
+    <p class="small muted">Everyone signs in with their own email and password. Roles limit what each person can see and do; nobody can read another person's mailbox.
+      <b>Administrator</b>: everything. <b>Attorney</b>: own mailbox &amp; time, all time, clients, invoices, exports, legal holds. <b>Paralegal / staff</b>: own mailbox &amp; time.
+      <b>Billing</b>: all time (view &amp; edit), clients, invoices, exports — no mailbox.</p>
+    <label class="check" style="margin:6px 0 10px"><input type="checkbox" id="reqMfa" ${d.require_mfa ? "checked" : ""}> Require two-factor authentication for everyone</label>
+    <div style="overflow:auto"><table class="grid small users-table"><tr><th>Person</th><th>Role</th><th>Timekeeper</th><th>Class</th><th>Rate</th><th>Security</th><th>Mailbox</th><th>Last sign-in</th><th></th></tr>
+    ${d.users.map((u) => `<tr data-id="${u.id}" class="${u.active ? "" : "muted"}">
+      <td><b>${esc(u.name)}</b><div class="muted">${esc(u.email)}</div></td>
+      <td><select data-f="role">${roles}</select></td>
+      <td><input data-f="timekeeper_id" value="${esc(u.timekeeper_id || "")}" size="5"></td>
+      <td><select data-f="timekeeper_class"><option value="">—</option>${clsShort}</select></td>
+      <td><input data-f="rate" type="number" step="0.01" value="${u.rate_cents ? (u.rate_cents / 100).toFixed(2) : ""}" style="width:80px"></td>
+      <td>${u.mfa_enabled ? `<span class="pill ok">2FA</span>` : `<span class="pill warn">no 2FA</span>`}${u.must_change_password ? ` <span class="pill">temp pw</span>` : ""}${u.locked ? ` <span class="pill warn">locked</span>` : ""}${u.active ? "" : ` <span class="pill">inactive</span>`}</td>
+      <td>${u.mailbox.configured ? esc(u.mailbox.user) + (u.mailbox.last_error ? ` <span class="warn-text" title="${esc(u.mailbox.last_error)}">!</span>` : "") : `<span class="muted">—</span>`}</td>
+      <td>${esc((u.last_login_at || "never").replace("T", " ").slice(0, 16))}</td>
+      <td class="num" style="white-space:nowrap">
+        <button class="ghost small" data-act="pw">Reset password</button>
+        ${u.mfa_enabled ? `<button class="ghost small" data-act="mfa">Reset 2FA</button>` : ""}
+        ${u.locked ? `<button class="ghost small" data-act="unlock">Unlock</button>` : ""}
+        <button class="ghost small" data-act="out">Sign out</button>
+        <button class="linkbtn" data-act="active">${u.active ? "Deactivate" : "Activate"}</button></td></tr>`).join("")}</table></div>
+    <form id="userAdd" class="inline-form" style="margin-top:10px">
+      <strong class="small">Add user</strong>
+      <input name="name" placeholder="Full name" required><input name="email" type="email" placeholder="Email" required>
+      <select name="role">${roles}</select><input name="timekeeper_id" placeholder="TK ID" size="5">
+      <select name="timekeeper_class"><option value="">Class</option>${cls}</select>
+      <input name="rate" type="number" step="0.01" placeholder="Rate $/hr" style="width:100px"><button>Add</button>
+    </form><div id="userNew"></div>`;
+  d.users.forEach((u) => { const tr = $(`tr[data-id="${u.id}"]`, card); $("[data-f=role]", tr).value = u.role; $("[data-f=timekeeper_class]", tr).value = u.timekeeper_class || ""; });
+  $("#userAdd [name=role]").value = "attorney";
+  card.onchange = async (ev) => {
+    const el = ev.target, tr = el.closest("tr[data-id]");
+    if (el.id === "reqMfa") {
+      try { await api("/api/security/require-mfa", { method: "PUT", body: { on: el.checked } }); toast(el.checked ? "Two-factor now required for everyone" : "Two-factor optional"); }
+      catch (err) { el.checked = !el.checked; toast(err.message, 5000); }
+      return;
+    }
+    if (!tr || !el.dataset.f) return;
+    const v = el.dataset.f === "rate" ? (el.value === "" ? null : +el.value) : el.value || null;
+    try { await api(`/api/users/${tr.dataset.id}`, { method: "PATCH", body: { [el.dataset.f]: v } }); toast("Saved"); }
+    catch (err) { toast(err.message, 5000); initUsers(); }
+  };
+  card.onclick = async (ev) => {
+    const b = ev.target.closest("[data-act]"); if (!b) return;
+    const tr = b.closest("tr[data-id]"), id = tr.dataset.id, u = d.users.find((x) => x.id == id);
+    try {
+      if (b.dataset.act === "pw" && confirm(`Reset ${u.name}'s password? They'll be signed out and must choose a new one.`)) {
+        const r = await api(`/api/users/${id}/reset-password`, { method: "POST" });
+        $("#userNew").innerHTML = `<div class="ai-note">Temporary password for ${esc(u.email)} (give it to them securely; shown once): <code>${esc(r.temporary_password)}</code></div>`;
+      }
+      if (b.dataset.act === "mfa" && confirm(`Reset two-factor for ${u.name}? Use this if they lost their phone and recovery codes.`)) await api(`/api/users/${id}/reset-mfa`, { method: "POST" });
+      if (b.dataset.act === "unlock") await api(`/api/users/${id}/unlock`, { method: "POST" });
+      if (b.dataset.act === "out") { await api(`/api/users/${id}/sign-out`, { method: "POST" }); toast(`${u.name} signed out everywhere`); }
+      if (b.dataset.act === "active" && confirm(u.active ? `Deactivate ${u.name}? They can't sign in; their time and invoices are kept.` : `Re-activate ${u.name}?`))
+        await api(`/api/users/${id}`, { method: "PATCH", body: { active: !u.active } });
+      if (b.dataset.act !== "pw") initUsers();
+    } catch (err) { toast(err.message, 5000); }
+  };
+  $("#userAdd").onsubmit = async (ev) => {
+    ev.preventDefault(); const f = ev.target;
+    try {
+      const r = await api("/api/users", { method: "POST", body: { name: f.name.value, email: f.email.value, role: f.role.value,
+        timekeeper_id: f.timekeeper_id.value || null, timekeeper_class: f.timekeeper_class.value || null, rate: f.rate.value ? +f.rate.value : null } });
+      await initUsers();
+      $("#userNew").innerHTML = `<div class="ai-note">${esc(r.user.name)} added. Temporary password (give it to them securely; shown once — they must change it at first sign-in): <code>${esc(r.temporary_password)}</code></div>`;
+      loadTimekeepers();
+    } catch (err) { toast(err.message, 5000); }
+  };
+}
+
 async function msConnect() {
   try {
     const r = await api("/api/oauth/ms/start", { method: "POST" });
@@ -721,23 +896,94 @@ async function refreshStatus(bg = false) {
   try {
     const s = await api("/api/status", { bg });
     applyAI(s.ai);
+    if (!s.imap.configured) { $("#syncStatus").textContent = can("inbox") ? "No mailbox set up" : ""; return; }
     $("#syncStatus").textContent = s.imap.last_error ? "IMAP error" : s.imap.last_run ? "Synced " + new Date(s.imap.last_run).toLocaleTimeString() : "";
     $("#syncStatus").title = s.imap.last_error || "";
   } catch {}
 }
+// ---------- sign-in, two-factor, forced password change / enrollment ----------
+function showAuth(step) {
+  const ov = $("#login");
+  ov.classList.remove("hidden");
+  const forms = { login: "#loginForm", mfa: "#mfaForm", password_change: "#pwForm", mfa_enroll: "#enrollBox" };
+  Object.entries(forms).forEach(([k, sel]) => $(sel).classList.toggle("hidden", k !== step));
+  $$("[data-err]", ov).forEach((e) => (e.textContent = ""));
+  if (step === "mfa_enroll") startEnroll($("#enrollBox .mfa-setup"), () => { ov.classList.add("hidden"); boot().catch(() => {}); });
+  setTimeout(() => $(`${forms[step]} input`)?.focus(), 50);
+}
+const errOf = (form) => $("[data-err]", form);
 $("#loginForm").onsubmit = async (ev) => {
   ev.preventDefault();
-  try { await api("/api/login", { method: "POST", body: { password: ev.target.password.value } }); $("#login").classList.add("hidden"); boot(); }
-  catch (err) { $("#loginErr").textContent = err.message; }
+  const f = ev.target;
+  try {
+    const r = await api("/api/login", { method: "POST", body: { email: f.email.value, password: f.password.value } });
+    f.password.value = "";
+    if (r.mfa_required) return showAuth("mfa");
+    $("#login").classList.add("hidden"); boot().catch(() => {});
+  } catch (err) { if (!$("#loginForm").classList.contains("hidden")) errOf(f).textContent = err.message; }
 };
+$("#mfaForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try { await api("/api/login/mfa", { method: "POST", body: { code: f.code.value } }); f.code.value = ""; $("#login").classList.add("hidden"); boot().catch(() => {}); }
+  catch (err) { errOf(f).textContent = err.message; if (/expired/i.test(err.message)) setTimeout(() => showAuth("login"), 1200); }
+};
+$("#pwForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (f.new.value !== f.new2.value) return (errOf(f).textContent = "The new passwords don't match.");
+  try { await api("/api/me/password", { method: "POST", body: { current: f.current.value, new: f.new.value } }); f.reset(); $("#login").classList.add("hidden"); boot().catch(() => {}); }
+  catch (err) { errOf(f).textContent = err.message; }
+};
+async function startEnroll(box, done) {
+  box.innerHTML = `<div class="muted small">Preparing…</div>`;
+  try {
+    const s = await api("/api/me/mfa/start", { method: "POST" });
+    box.innerHTML = `${s.qr ? `<img src="${s.qr}" alt="QR code for your authenticator app">` : ""}
+      <div class="small muted">Can't scan? Enter this key: <code style="word-break:break-all">${esc(s.secret)}</code></div>
+      <form class="row" style="margin-top:8px"><input name="code" inputmode="numeric" placeholder="6-digit code" required style="flex:1"><button>Turn on</button></form>`;
+    $("form", box).onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api("/api/me/mfa/confirm", { method: "POST", body: { code: ev.target.code.value } });
+        box.innerHTML = `<div class="ok-text">✓ Two-factor is on.</div><p class="small">Save these one-time recovery codes somewhere safe (your password manager). Each works once if you lose your phone.</p>
+          <div class="codes">${r.recovery_codes.map((c) => `<div>${esc(c)}</div>`).join("")}</div><button>I've saved them</button>`;
+        $("button", box).onclick = done;
+      } catch (err) { toast(err.message, 5000); }
+    };
+  } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+}
+
+function applyRole() {
+  const vis = { inbox: can("inbox"), time: can("time.own") || can("time.view_all"), clients: can("clients.view"), invoices: can("invoices"), settings: true };
+  $$("nav button").forEach((b) => b.classList.toggle("hidden", !vis[b.dataset.tab]));
+  $("#syncBtn").classList.toggle("hidden", !can("inbox"));
+  $("#userChip").textContent = `${ME.name} · ${ME.role_label}`; $("#userChip").classList.remove("hidden");
+  $("#tUser").classList.toggle("hidden", !can("time.view_all"));
+  $("#clientForm").classList.toggle("hidden", !can("clients.manage"));
+  $("#tCsv").classList.toggle("hidden", !can("export"));
+  $("#tMoreExports").classList.toggle("hidden", !can("export"));
+  const active = $("nav button.active");
+  if (!active || active.classList.contains("hidden")) showTab(Object.keys(vis).find((k) => vis[k]));
+}
+$("#userChip").onclick = () => { showTab("settings"); };
+let TKS = [];
+async function loadTimekeepers() {
+  TKS = await api("/api/timekeepers");
+  const opts = TKS.map((t) => `<option value="${t.id}">${esc(t.name)}${t.timekeeper_id ? " (" + esc(t.timekeeper_id) + ")" : ""}</option>`).join("");
+  const v = $("#tUser").value; $("#tUser").innerHTML = `<option value="">Everyone</option>` + opts; $("#tUser").value = v;
+}
 
 async function boot() {
+  ME = await api("/api/me");
+  applyRole();
   await loadClients();
   await refreshStatus();
-  loadFolders();
-  await loadEmails();
+  if (can("time.view_all") || can("time.edit_all")) await loadTimekeepers();
+  if (can("inbox")) { loadFolders(); await loadEmails(); }
+  else if ($("#tab-time").classList.contains("active")) loadEntries();
 }
-setInterval(() => { if ($("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(true); loadEmails(true); refreshStatus(true); } }, 60000);
+setInterval(() => { if (ME && can("inbox") && $("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(true); loadEmails(true); refreshStatus(true); } }, 60000);
 // CSP forbids inline handlers; delegate the few generic ones
 document.addEventListener("click", (ev) => {
   const t = ev.target;

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+### Individual accounts
+- Users with roles: Administrator, Attorney, Paralegal/staff, Billing — route-level authorization, deny by default
+- Private per-user mailboxes (IMAP or Microsoft 365 per person); nobody, admins included, reads another user's email;
+  a message sent to two colleagues is stored once for each
+- scrypt password hashing, password policy, temporary passwords that must be changed, per-account lockout
+- TOTP two-factor (QR enrollment, replay protection, 10 single-use recovery codes); "require for everyone" switch
+- My account: password, two-factor, sign out other devices, mailbox setup with connection test
+- Users admin: add, role, timekeeper id/class/rate, reset password or two-factor, unlock, sign out, deactivate;
+  last administrator protected
+- Time recorded per timekeeper; rates matter → client → timekeeper → default; "Everyone" filter for roles that see all time
+- Invoices show per-line timekeeper initials and a timekeeper summary; LEDES carries each line's timekeeper
+- API: `/timekeepers`, `user_id`/`user_uid` on entries (defaults to token owner), `emails` scope limited to owner's mailbox
+- Audit trail records the person behind every action, plus refused access attempts
+- Upgrade from 0.4 is automatic: the existing password becomes the first administrator, with their mail and time
+
+### Breaking
+- Sign-in now takes an email address. `APP_PASSWORD`/`ADMIN_EMAIL` only create the first administrator.
+- Mailbox settings move from `.env` to each user's Settings → My account (existing `.env` values are imported once).
+
 ## 0.4.0 — 2026-12-17
 
 Data protection, retention and compliance. See COMPLIANCE.md and SECURITY.md.

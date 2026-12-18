@@ -14,27 +14,29 @@ from email.policy import default as default_policy
 from . import crypto, db, folders, matching, ms_oauth
 
 log = logging.getLogger("imap")
-_lock = threading.Lock()
-status = {"last_run": None, "last_error": None, "imported": 0, "folders_synced": 0}
+_locks: dict[int, threading.Lock] = {}
 
 
-def _cfg():
-    host = os.environ.get("IMAP_HOST", "")
-    if not host and ms_oauth.enabled():
-        host = "outlook.office365.com"
-    return {
-        "host": host,
-        "port": int(os.environ.get("IMAP_PORT", "993")),
-        "user": os.environ.get("IMAP_USER", ""),
-        "password": os.environ.get("IMAP_PASSWORD", ""),
-        "since_days": int(os.environ.get("IMAP_SINCE_DAYS", "14")),
-        "interval": int(os.environ.get("IMAP_POLL_SECONDS", "120")),
-    }
+def interval() -> int:
+    return int(os.environ.get("IMAP_POLL_SECONDS", "120"))
 
 
-def configured() -> bool:
-    c = _cfg()
-    return bool(c["host"] and c["user"])
+def mailboxes() -> list[dict]:
+    """Active, configured mailboxes of active users."""
+    return db.query("SELECT m.* FROM mailboxes m JOIN users u ON u.id=m.user_id WHERE m.active=1 AND u.active=1 "
+                    "AND m.username IS NOT NULL AND m.username!='' AND m.host IS NOT NULL AND m.host!=''")
+
+
+def mailbox_for(user_id: int) -> dict | None:
+    return db.query("SELECT * FROM mailboxes WHERE user_id=?", (user_id,), one=True)
+
+
+def mailbox_status(mb: dict | None) -> dict:
+    if not mb:
+        return {"configured": False}
+    return {"configured": bool(mb["host"] and mb["username"]), "host": mb["host"], "user": mb["username"],
+            "auth": mb["auth"], "last_run": mb["last_run"], "last_error": mb["last_error"], "imported": mb["imported"],
+            "active": bool(mb["active"])}
 
 
 _SUBJ_PREFIX = re.compile(r"^\s*((re|fw|fwd|aw|sv|wg|tr|rv|r)\s*(\[\d+\])?\s*:\s*)+", re.I)
@@ -94,15 +96,16 @@ def parse_message(raw: bytes, folder: str, uid: int | None, own_address: str, fo
     }
 
 
-def store(e: dict) -> bool:
+def store(e: dict, user_id: int) -> bool:
     """Insert a message, or update where it lives if we already have it (e.g. filed from Inbox into a client folder).
     Folder mapping beats address rules: filing an email in a client folder is a deliberate choice."""
-    fcid, fmid = folders.mapping_for(e["folder"])
-    existing = db.query("SELECT id, folder, status, client_id FROM emails WHERE message_id=?", (e["message_id"],), one=True)
+    fcid, fmid = folders.mapping_for(e["folder"], user_id)
+    existing = db.query("SELECT id, folder, status, client_id FROM emails WHERE user_id=? AND message_id=?",
+                        (user_id, e["message_id"]), one=True)
     if existing:
         if existing["folder"] == e["folder"]:
             return False
-        old_mapped = folders.mapping_for(existing["folder"])[0] is not None
+        old_mapped = folders.mapping_for(existing["folder"], user_id)[0] is not None
         if fcid or not old_mapped:  # don't let a copy in Inbox/All Mail override a client folder
             db.execute("UPDATE emails SET folder=?, uid=? WHERE id=?", (e["folder"], e["uid"], existing["id"]))
             if fcid and existing["status"] == "new":
@@ -112,22 +115,21 @@ def store(e: dict) -> bool:
         cid, mid = fcid, fmid
     else:
         cid, mid = matching.match(matching.counterparties(e["direction"], e["from_addr"], e["to_addrs"], e["cc_addrs"]))
-    row = {**e, "client_id": cid, "matter_id": mid,
+    row = {**e, "user_id": user_id, "client_id": cid, "matter_id": mid,
            "body_text": crypto.enc(e["body_text"]), "snippet": crypto.enc(e["snippet"])}
     db.execute(f"INSERT OR IGNORE INTO emails ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
     return True
 
 
-def connect() -> imaplib.IMAP4_SSL:
-    c = _cfg()
-    if not c["host"]:
-        raise RuntimeError("IMAP_HOST is not set")
-    M = imaplib.IMAP4_SSL(c["host"], c["port"], timeout=60)
-    if ms_oauth.enabled():
-        tok = ms_oauth.access_token()
-        M.authenticate("XOAUTH2", lambda _: ms_oauth.xoauth2(c["user"], tok))
+def connect(mb: dict) -> imaplib.IMAP4_SSL:
+    if not mb.get("host"):
+        raise RuntimeError("mailbox server is not set")
+    M = imaplib.IMAP4_SSL(mb["host"], int(mb.get("port") or 993), timeout=60)
+    if ms_oauth.is_ms(mb):
+        tok = ms_oauth.access_token(mb)
+        M.authenticate("XOAUTH2", lambda _: ms_oauth.xoauth2(mb["username"], tok))
     else:
-        M.login(c["user"], c["password"])
+        M.login(mb["username"], crypto.dec(mb.get("password_enc")) or "")
     return M
 
 
@@ -138,19 +140,19 @@ def list_folders(M: imaplib.IMAP4_SSL) -> list[dict]:
     return folders.parse_list(data)
 
 
-def _sync_folder(M: imaplib.IMAP4_SSL, f: dict, c: dict) -> int:
+def _sync_folder(M: imaplib.IMAP4_SSL, f: dict, mb: dict) -> int:
     typ, _ = M.select(folders.quote(f["raw_name"]), readonly=True)  # EXAMINE: read-only
     if typ != "OK":
         log.warning("cannot open %s", f["path"])
         return 0
     uv_resp = M.response("UIDVALIDITY")[1]
     uv = int(uv_resp[0]) if uv_resp and uv_resp[0] else 0
-    state = db.query("SELECT * FROM imap_state WHERE folder=?", (f["raw_name"],), one=True)
+    state = db.query("SELECT * FROM imap_state WHERE mailbox_id=? AND folder=?", (mb["id"], f["raw_name"]), one=True)
     same = bool(state and state["uidvalidity"] == uv)
     if same:
         typ, data = M.uid("SEARCH", None, f"UID {state['last_uid'] + 1}:*")
     else:
-        since = (dt.date.today() - dt.timedelta(days=c["since_days"])).strftime("%d-%b-%Y")
+        since = (dt.date.today() - dt.timedelta(days=int(mb.get("since_days") or 14))).strftime("%d-%b-%Y")
         typ, data = M.uid("SEARCH", None, "SINCE", since)
     uids = sorted(int(u) for u in (data[0] or b"").split()) if typ == "OK" and data else []
     last = state["last_uid"] if same else 0
@@ -166,18 +168,21 @@ def _sync_folder(M: imaplib.IMAP4_SSL, f: dict, c: dict) -> int:
             if not m:
                 continue
             uid = int(m.group(1))
-            n += store(parse_message(item[1], f["path"], uid, c["user"], f["special"]))
+            n += store(parse_message(item[1], f["path"], uid, mb["username"], f["special"]), mb["user_id"])
             last = max(last, uid)
-    db.execute("INSERT INTO imap_state(folder,uidvalidity,last_uid) VALUES(?,?,?) "
-               "ON CONFLICT(folder) DO UPDATE SET uidvalidity=excluded.uidvalidity, last_uid=excluded.last_uid",
-               (f["raw_name"], uv, last))
+    db.execute("INSERT INTO imap_state(mailbox_id,folder,uidvalidity,last_uid) VALUES(?,?,?,?) "
+               "ON CONFLICT(mailbox_id,folder) DO UPDATE SET uidvalidity=excluded.uidvalidity, last_uid=excluded.last_uid",
+               (mb["id"], f["raw_name"], uv, last))
     return n
 
 
-def refresh_folders() -> list[dict]:
-    M = connect()
+def refresh_folders(user_id: int) -> list[dict]:
+    mb = mailbox_for(user_id)
+    if not mb:
+        raise RuntimeError("no mailbox configured (Settings → My account)")
+    M = connect(mb)
     try:
-        return folders.refresh(list_folders(M))
+        return folders.refresh(list_folders(M), user_id)
     finally:
         try:
             M.logout()
@@ -185,53 +190,61 @@ def refresh_folders() -> list[dict]:
             pass
 
 
-def sync_once() -> int:
-    c = _cfg()
-    if not c["host"]:
-        raise RuntimeError("IMAP_HOST is not set")
-    with _lock:
-        total, nf = 0, 0
+def sync_mailbox(mb: dict) -> int:
+    lock = _locks.setdefault(mb["id"], threading.Lock())
+    with lock:
+        total, nf, err = 0, 0, None
         try:
-            M = connect()
+            M = connect(mb)
             try:
-                known = folders.refresh(list_folders(M))
-                for f in known:
-                    if not folders.should_sync(f):
+                for f in folders.refresh(list_folders(M), mb["user_id"]):
+                    if not folders.should_sync(f, mb.get("folders_mode")):
                         continue
                     try:
-                        total += _sync_folder(M, f, c)
+                        total += _sync_folder(M, f, mb)
                         nf += 1
                     except imaplib.IMAP4.error as ex:
-                        log.warning("folder %s: %s", f["path"], ex)
+                        log.warning("mailbox %s folder %s: %s", mb["id"], f["path"], ex)
             finally:
                 try:
                     M.logout()
                 except Exception:
                     pass
-            status.update(last_error=None, folders_synced=nf)
         except Exception as ex:
-            status.update(last_error=str(ex))
-            log.exception("IMAP sync failed")
+            err = str(ex)[:300]
+            log.warning("mailbox %s sync failed: %s", mb["id"], err)
             raise
         finally:
-            status.update(last_run=dt.datetime.now().isoformat(timespec="seconds"))
-            status["imported"] += total
-        log.info("imported %d messages from %d folders", total, nf)
+            db.execute("UPDATE mailboxes SET last_run=?, last_error=?, imported=imported+? WHERE id=?",
+                       (dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), err, total, mb["id"]))
+        log.info("mailbox %s: imported %d messages from %d folders", mb["id"], total, nf)
         return total
 
 
-def start_background() -> None:
-    if not configured():
-        log.warning("IMAP not configured; poller disabled")
-        return
-    interval = _cfg()["interval"]
+def sync_user(user_id: int) -> int:
+    mb = mailbox_for(user_id)
+    if not mb or not mb["host"] or not mb["username"]:
+        raise RuntimeError("no mailbox configured (Settings → My account)")
+    return sync_mailbox(mb)
 
+
+def sync_all() -> int:
+    n = 0
+    for mb in mailboxes():
+        try:
+            n += sync_mailbox(mb)
+        except Exception:
+            pass
+    return n
+
+
+def start_background() -> None:
     def loop():
         while True:
             try:
-                sync_once()
+                sync_all()
             except Exception:
-                pass
-            time.sleep(interval)
+                log.exception("sync loop")
+            time.sleep(interval())
 
     threading.Thread(target=loop, daemon=True, name="imap-poller").start()

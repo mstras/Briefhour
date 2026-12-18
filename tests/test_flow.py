@@ -1,13 +1,14 @@
 import os as _os, sys as _sys
 ROOT = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), ".."))
 import os, sys, tempfile
-os.environ.update(DB_PATH=tempfile.mktemp(suffix=".db"), APP_PASSWORD="pw", COOKIE_SECURE="0",
+os.environ.update(DB_PATH=tempfile.mktemp(suffix=".db"), APP_PASSWORD="a strong test passphrase", COOKIE_SECURE="0",
                   DISABLE_POLLER="1", DISABLE_RETENTION_JOB="1", IMAP_USER="jane@smithlaw.com", FIRM_DOMAINS="smithlaw.com", DEFAULT_RATE="350",
                   FIRM_ADDRESS="1 Main St\\nTown, NJ")
 sys.path.insert(0, ROOT)
 from fastapi.testclient import TestClient
 from app.main import app
 from app import imap_sync
+_STORE = lambda e, uid=1: imap_sync.store(e, uid)
 
 RAW_IN = b"""From: Bob Client <bob@acme.com>
 To: Jane Smith <jane@smithlaw.com>
@@ -32,15 +33,15 @@ Content-Type: text/plain
 with TestClient(app) as c:
     assert c.get("/api/emails").status_code == 401
     assert c.post("/api/login", json={"password": "bad"}).status_code == 401
-    assert c.post("/api/login", json={"password": "pw"}).status_code == 200
+    assert c.post("/api/login", json={"password": "a strong test passphrase"}).status_code == 200
 
     e1 = imap_sync.parse_message(RAW_IN, "INBOX", 1, "jane@smithlaw.com")
     print("parsed:", e1["direction"], e1["thread_key"], "|", e1["snippet"])
     assert "alert" not in e1["body_text"] and e1["direction"] == "in"
-    assert imap_sync.store(e1) is True and imap_sync.store(e1) is False  # dedupe
+    assert _STORE(e1) is True and _STORE(e1) is False  # dedupe
     e2 = imap_sync.parse_message(RAW_OUT, "Sent", 1, "jane@smithlaw.com")
     assert e2["direction"] == "out"
-    imap_sync.store(e2)
+    _STORE(e2)
 
     cid = c.post("/api/clients", json={"name": "Acme Corp", "code": "ACME", "rate": 400}).json()["id"]
     mid = c.post("/api/matters", json={"client_id": cid, "name": "Warehouse lease", "number": "2026-017", "rate": 425}).json()["id"]

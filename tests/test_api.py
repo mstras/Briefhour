@@ -2,7 +2,7 @@ import os as _os, sys as _sys
 ROOT = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), ".."))
 import os, sys, tempfile, json, threading, io, zipfile, time, hmac, hashlib, csv
 from http.server import BaseHTTPRequestHandler, HTTPServer
-os.environ.update(DB_PATH=tempfile.mktemp(suffix=".db"), APP_PASSWORD="pw", COOKIE_SECURE="0", DISABLE_POLLER="1", DISABLE_RETENTION_JOB="1",
+os.environ.update(DB_PATH=tempfile.mktemp(suffix=".db"), APP_PASSWORD="a strong test passphrase", COOKIE_SECURE="0", DISABLE_POLLER="1", DISABLE_RETENTION_JOB="1",
                   DISABLE_WEBHOOK_WORKER="1", IMAP_USER="jane@smithlaw.com", DEFAULT_RATE="300", TIMEKEEPER_NAME="Jane Smith")
 sys.path.insert(0, ROOT)
 from fastapi.testclient import TestClient
@@ -25,7 +25,7 @@ URL = f"http://127.0.0.1:{srv.server_port}"
 
 with TestClient(app) as ui:
     # UI (session) side
-    assert ui.post("/api/login", json={"password": "pw"}).status_code == 200
+    assert ui.post("/api/login", json={"password": "a strong test passphrase"}).status_code == 200
     cid = ui.post("/api/clients", json={"name": "Acme Logistics", "code": "ACME", "rate": 400}).json()["id"]
     mid = ui.post("/api/matters", json={"client_id": cid, "name": "Warehouse lease", "number": "2026-017", "rate": 425}).json()["id"]
     hook = ui.post("/api/webhooks", json={"url": URL + "/hook", "events": ["time_entry.created", "invoice.created", "time_entry.deleted"]}).json()
@@ -117,7 +117,7 @@ mn = api.get("/api/v1/export?format=preset&preset=minutes", headers=HR).text; as
 assert api.get("/api/v1/export?format=preset&preset=nope", headers=HR).status_code == 404
 # custom preset via UI + formula safety
 with TestClient(app) as ui:
-    ui.post("/api/login", json={"password": "pw"})
+    ui.post("/api/login", json={"password": "a strong test passphrase"})
     t9 = ui.post("/api/entries", json={"client_id": cid, "tenths": 1, "work_date": "2026-12-12", "narrative": "=cmd|' /C calc'!A0"}).json()["id"]
     assert ui.put("/api/export/presets", json={"custom": {"my-sheet": {"name": "Mine", "entity": "time_entries", "time": "hh:mm",
         "columns": [["work_date", "Day"], ["hours", "Time"], ["narrative", "What"]], "delimiter": ";"}}}).status_code == 200

@@ -10,7 +10,7 @@
 | **Technology competence** | Model Rule 1.1, Comment [8] | A security checklist in Settings shows what is configured and what is missing |
 | **Securing client communications** | ABA Formal Opinion 477R (2017) | Mail is fetched only over TLS (IMAPS 993) and Microsoft 365 uses OAuth2. Nothing is sent anywhere unless you set up AI, webhooks or API tokens |
 | **Monitoring for and responding to breaches** | ABA Formal Opinion 483 (2018) | Tamper-evident audit trail of logins, data views, exports, API access and changes; integrity check; CSV export for investigators. See §5 |
-| **Supervising vendors and AI** | Model Rules 5.1/5.3; ABA Formal Opinion 512 (2024) | AI is off by default and allowed only with internal models or paid APIs that don't train on your data. Text is redacted before sending, and every AI call is logged |
+| **Supervising lawyers, staff, vendors and AI** | Model Rules 5.1/5.3; ABA Formal Opinion 512 (2024) | Role-based access, private mailboxes and a per-person audit trail. AI is off by default and allowed only with internal models or paid APIs that don't train on your data; text is redacted before sending, and every AI call is logged |
 | **Keeping copies of bills and billing records** | ABA Model Rules for Client Trust Account Records (5 years); stricter states such as NY 22 NYCRR 1200 Rule 1.15(d), CO 1.15D, NJ (7 years) | Invoices are stored exactly as issued. Voiding marks an invoice VOID but never deletes it, and numbers are never reused. Billing records are kept 7 years by default and destroyed only after someone types a confirmation |
 | **Preservation when litigation is anticipated** | Litigation-hold duty (case law and court rules) | Legal hold on a client or matter blocks every purge, deletion and erasure until it is released, and both placing and releasing it are logged |
 | **Privacy requests (erasure)** | GDPR Art. 17, whose 17(3)(b) and (e) exceptions cover legal obligations and legal claims; US state privacy laws with similar exceptions | "Erase…" on a client removes email content, dictation and sender rules, keeps the billing records the law requires, shows the date they can go, and logs the action |
@@ -45,14 +45,18 @@ Your client file, meaning the substance of the matter, lives in your document an
 
 ## 4. Access control
 
-- One shared login password (`APP_PASSWORD`, at least 12 characters; the app refuses to start without one). Five failed attempts lock that IP address out for 15 minutes.
-- Sessions end after 30 idle minutes (`SESSION_IDLE_MINUTES`) and 12 hours in total (`SESSION_MAX_HOURS`). Background refreshes don't count as activity. **Sign out all devices** ends every session at once.
-- API tokens are scoped (read, write, emails), stored only as a hash, expire after 1 year by default, can be revoked, and every use is recorded in the audit trail.
-- Put PointOne behind your reverse proxy's single sign-on or VPN if more than one person needs access. Per-user accounts are on the roadmap.
+- **Individual accounts** with least-privilege roles: administrator, attorney, paralegal/staff and billing. Anything not explicitly allowed is denied, and refused attempts are logged.
+- **Mailboxes are private to their owner;** administrators can't read other people's email. Lawyers and staff see only the information their role needs, in line with Rules 5.1 and 5.3 on supervising lawyers and nonlawyer assistants.
+- **Passwords:** stored as scrypt hashes and at least 12 characters. New and reset accounts get a temporary password that must be changed. Accounts lock for 15 minutes after 5 failures, and the address is throttled as well.
+- **Two-factor:** TOTP from an authenticator app, with replay protection and single-use recovery codes. An administrator can require it for everyone, and the security checklist flags administrators without it.
+- **Sessions:** end after 30 idle minutes (`SESSION_IDLE_MINUTES`) and 12 hours in total (`SESSION_MAX_HOURS`). Changing a password, changing a role or deactivating someone signs out their other sessions. Users can sign themselves out everywhere, and administrators can sign out one person or everyone.
+- **Leavers:** deactivate the account. Sign-in stops immediately, and their time, invoices and audit history stay on record.
+- **API tokens:** created by administrators, owned by the creator, scoped (read, write, emails), stored only as a hash, expiring after 1 year by default, and revocable. The `emails` scope reads only the owner's own mailbox.
+- **Attribution:** the audit trail records the person or token behind every action.
 
 ## 5. If you suspect a breach (Formal Opinion 483 checklist)
 
-1. **Contain:** Settings → *Sign out all devices*; revoke every API token; pause webhooks; change `APP_PASSWORD` and `SECRET_KEY`; disconnect the Microsoft account. If the server itself may be compromised, take it offline.
+1. **Contain:** Settings → *Sign out all devices*; deactivate or reset any affected accounts (Settings → Users); revoke every API token; pause webhooks; change `SECRET_KEY`; disconnect Microsoft accounts. If the server itself may be compromised, take it offline.
 2. **Preserve evidence:** Settings → Audit trail → *Download audit log*, run the integrity check, and keep copies of the server and proxy logs. Don't wipe anything until counsel or a forensic expert says so.
 3. **Assess:** use the audit trail (logins and their IPs, `email.viewed`, `export.downloaded`, `api.request`, `backup.downloaded`) to work out what was accessed, when and by whom.
 4. **Notify:** Opinion 483 requires notifying current clients whose material confidential information was, or likely was, compromised. Some states extend that to former clients. State data-breach statutes and client contracts may impose their own deadlines and content requirements. Consider your cyber-insurance carrier and law enforcement.

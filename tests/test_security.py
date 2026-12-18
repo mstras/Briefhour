@@ -17,6 +17,7 @@ print("1 refuses to start without password ✓")
 from fastapi.testclient import TestClient
 from app.main import app
 from app import db, imap_sync, audit, retention, security, crypto, services
+_STORE = lambda e, uid=1: imap_sync.store(e, uid)
 
 def login(c):
     assert c.post("/api/login", json={"password": "correct horse battery staple"}).status_code == 200
@@ -26,14 +27,14 @@ with TestClient(app, base_url="https://pointone.test") as c:
     for i in range(5):
         assert c.post("/api/login", json={"password": "nope"}).status_code == 401
     r = c.post("/api/login", json={"password": "correct horse battery staple"}); assert r.status_code == 429, r.text
-    security.clear_fails("testclient")
+    security.clear_fails("testclient"); db.execute("UPDATE users SET failed_logins=0, locked_until=NULL")
     login(c)
     print("3 lockout after 5 failures ✓")
 
     # 2. encryption at rest
     raw = (b"From: Bob <bob@acme.com>\nTo: jane@smithlaw.com\nSubject: Merger\nDate: Tue, 15 Dec 2026 10:00:00 -0500\n"
            b"Message-ID: <x1@acme>\n\nTOP SECRET settlement figure 4.2M\n")
-    imap_sync.store(imap_sync.parse_message(raw, "INBOX", 1, "jane@smithlaw.com", "inbox"))
+    _STORE(imap_sync.parse_message(raw, "INBOX", 1, "jane@smithlaw.com", "inbox"))
     db.execute("PRAGMA wal_checkpoint(FULL)")
     blob = open(DB, "rb").read() + (open(DB + "-wal", "rb").read() if os.path.exists(DB + "-wal") else b"")
     assert b"settlement figure" not in blob, "plaintext body on disk"
@@ -90,7 +91,7 @@ with TestClient(app, base_url="https://pointone.test") as c:
     for i, (st, days) in enumerate([("ignored", 400), ("new", 400), ("new", 5)]):
         m = (f"From: n{i}@news.com\nTo: jane@smithlaw.com\nSubject: S{i}\nDate: Tue, 15 Dec 2026 10:00:00 -0500\n"
              f"Message-ID: <r{i}@n>\n\nbody {i}\n").encode()
-        imap_sync.store(imap_sync.parse_message(m, "INBOX", 10 + i, "jane@smithlaw.com", "inbox"))
+        _STORE(imap_sync.parse_message(m, "INBOX", 10 + i, "jane@smithlaw.com", "inbox"))
         db.execute("UPDATE emails SET status=?, sent_at=datetime('now', ?) WHERE message_id=?", (st, f"-{days} days", f"<r{i}@n>"))
     db.execute("UPDATE time_entries SET dictation_raw=?, created_at=datetime('now','-60 days') WHERE id=?", (crypto.enc("um so I called"), t2))
     dry = retention.run(dry_run=True); print("   preview:", [(a["what"], a["count"]) for a in dry["actions"] if a["count"]])
@@ -112,7 +113,7 @@ with TestClient(app, base_url="https://pointone.test") as c:
     print("13 expired billing records only destroyed on typed confirmation ✓")
 
     # 14. erasure
-    imap_sync.store(imap_sync.parse_message(b"From: bob@acme.com\nTo: jane@smithlaw.com\nSubject: Personal\nDate: Tue, 15 Dec 2026 10:00:00 -0500\nMessage-ID: <p1@a>\n\nmy medical info\n", "INBOX", 50, "jane@smithlaw.com", "inbox"))
+    _STORE(imap_sync.parse_message(b"From: bob@acme.com\nTo: jane@smithlaw.com\nSubject: Personal\nDate: Tue, 15 Dec 2026 10:00:00 -0500\nMessage-ID: <p1@a>\n\nmy medical info\n", "INBOX", 50, "jane@smithlaw.com", "inbox"))
     db.execute("UPDATE emails SET client_id=? WHERE message_id='<p1@a>'", (cid,))
     c.post("/api/rules", json={"pattern": "acme.com", "client_id": cid})
     plan = c.post(f"/api/privacy/erase-client/{cid}?dry_run=true").json(); print("   erase plan:", plan)
@@ -145,7 +146,7 @@ with TestClient(app, base_url="https://pointone.test") as c:
     for a in ("login.failed", "login.locked_out", "login.succeeded", "email.viewed", "invoice.created", "invoice.voided",
               "legal_hold.placed", "retention.run", "retention.billing_destroyed", "privacy.client_erased", "api_token.created", "webhook.created"):
         assert a in acts, a
-    actors = {r["actor"] for r in db.query("SELECT actor FROM audit_log")}; assert "user" in actors and any(a.startswith("api:t#") for a in actors), actors
+    actors = {r["actor"] for r in db.query("SELECT actor FROM audit_log")}; assert any(a.startswith("user:jane@") for a in actors) and any(a.startswith("api:t#") for a in actors), actors
     conn = sqlite3.connect(DB)
     for sql in ("UPDATE audit_log SET actor='x' WHERE id=1", "DELETE FROM audit_log WHERE id=1"):
         try:

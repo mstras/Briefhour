@@ -36,14 +36,17 @@ CREATE TABLE IF NOT EXISTS match_rules (
 );
 
 CREATE TABLE IF NOT EXISTS imap_state (
-    folder      TEXT PRIMARY KEY,
+    mailbox_id  INTEGER,
+    folder      TEXT NOT NULL,
     uidvalidity INTEGER NOT NULL,
-    last_uid    INTEGER NOT NULL
+    last_uid    INTEGER NOT NULL,
+    PRIMARY KEY (mailbox_id, folder)
 );
 
 CREATE TABLE IF NOT EXISTS emails (
     id          INTEGER PRIMARY KEY,
-    message_id  TEXT NOT NULL UNIQUE,
+    user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,   -- mailbox owner; nobody else sees it
+    message_id  TEXT NOT NULL,
     folder      TEXT NOT NULL,
     uid         INTEGER,
     direction   TEXT NOT NULL,          -- in | out
@@ -59,7 +62,9 @@ CREATE TABLE IF NOT EXISTS emails (
     word_count  INTEGER NOT NULL DEFAULT 0,
     client_id   INTEGER REFERENCES clients(id) ON DELETE SET NULL,
     matter_id   INTEGER REFERENCES matters(id) ON DELETE SET NULL,
-    status      TEXT NOT NULL DEFAULT 'new'   -- new | logged | ignored
+    status      TEXT NOT NULL DEFAULT 'new',  -- new | logged | ignored
+    body_purged_at TEXT,
+    UNIQUE (user_id, message_id)           -- two attorneys cc'd on one email each get their own copy
 );
 CREATE INDEX IF NOT EXISTS emails_status ON emails(status, sent_at);
 CREATE INDEX IF NOT EXISTS emails_thread ON emails(thread_key);
@@ -97,7 +102,8 @@ CREATE INDEX IF NOT EXISTS entries_unbilled ON time_entries(client_id, invoice_i
 -- path is the decoded name with the server's delimiter normalised to "/".
 CREATE TABLE IF NOT EXISTS folders (
     id          INTEGER PRIMARY KEY,
-    raw_name    TEXT NOT NULL UNIQUE,
+    user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    raw_name    TEXT NOT NULL,
     path        TEXT NOT NULL,
     delimiter   TEXT,
     flags       TEXT,
@@ -107,7 +113,8 @@ CREATE TABLE IF NOT EXISTS folders (
     client_id   INTEGER REFERENCES clients(id) ON DELETE SET NULL,
     matter_id   INTEGER REFERENCES matters(id) ON DELETE SET NULL,
     map_source  TEXT,                           -- pattern | manual | NULL
-    last_seen   TEXT
+    last_seen   TEXT,
+    UNIQUE (user_id, raw_name)
 );
 CREATE INDEX IF NOT EXISTS emails_folder ON emails(folder, status);
 
@@ -196,7 +203,7 @@ CREATE INDEX IF NOT EXISTS deliveries_due ON webhook_deliveries(status, next_at)
 
 # Entities exposed to other systems get a stable public uid, updated_at and deletion tombstones.
 TRACKED = {"clients": "client", "matters": "matter", "time_entries": "time_entry", "invoices": "invoice",
-           "match_rules": "rule"}
+           "match_rules": "rule", "users": "user"}
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 _UUID = ("lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||"
          "substr('89ab',1+(abs(random())%4),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))")
@@ -238,7 +245,44 @@ _COLUMNS = [
     ("invoices", "lines_snapshot", "TEXT"),
     ("emails", "body_purged_at", "TEXT"),
     ("api_tokens", "expires_at", "TEXT"),
+    ("api_tokens", "user_id", "INTEGER REFERENCES users(id)"),
+    ("time_entries", "user_id", "INTEGER REFERENCES users(id)"),
 ]
+
+
+def _table_sql(name: str) -> str:
+    """The CREATE TABLE statement for `name` from SCHEMA (used to rebuild old tables)."""
+    start = SCHEMA.index(f"CREATE TABLE IF NOT EXISTS {name} (")
+    return SCHEMA[start:SCHEMA.index(");", start) + 2]
+
+
+def _rebuild_for_accounts(conn) -> None:
+    """0.4 → 0.5: emails, folders and imap_state become per user / per mailbox. SQLite can't change UNIQUE
+    constraints in place, so rebuild those tables and copy rows across (ownership is assigned at bootstrap)."""
+    for table, marker in (("emails", "user_id"), ("folders", "user_id"), ("imap_state", "mailbox_id")):
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        if not cols or marker in cols:
+            continue
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("PRAGMA legacy_alter_table=ON")  # keep other tables' FKs pointing at the new table
+        for (idx,) in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+                                   (table,)).fetchall():
+            conn.execute(f"DROP INDEX {idx}")
+        conn.execute(f"ALTER TABLE {table} RENAME TO {table}__old")
+        conn.execute(_table_sql(table))
+        new_cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        common = ",".join(c for c in cols if c in new_cols)
+        conn.execute(f"INSERT INTO {table} ({common}) SELECT {common} FROM {table}__old")
+        conn.execute(f"DROP TABLE {table}__old")
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript("""
+        CREATE INDEX IF NOT EXISTS emails_status ON emails(status, sent_at);
+        CREATE INDEX IF NOT EXISTS emails_thread ON emails(thread_key);
+        CREATE INDEX IF NOT EXISTS emails_folder ON emails(folder, status);
+        CREATE INDEX IF NOT EXISTS emails_owner ON emails(user_id, status, sent_at);
+        CREATE INDEX IF NOT EXISTS entries_user ON time_entries(user_id, work_date);
+    """)
 
 
 def _add_columns(conn) -> None:
@@ -254,9 +298,13 @@ def init() -> None:
     conn = connect()
     try:
         conn.execute("PRAGMA journal_mode=WAL")
+        from . import accounts
+        conn.executescript(accounts.SCHEMA)
         conn.executescript(SCHEMA)
-        _migrate(conn)
+        conn.executescript(SCHEMA_INTEGRATION)
         _add_columns(conn)
+        _rebuild_for_accounts(conn)
+        _migrate(conn)
         from . import audit, crypto
         conn.executescript(audit.SCHEMA)
         conn.commit()

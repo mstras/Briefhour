@@ -46,10 +46,11 @@
 {% for matter, lines in groups.items() %}
 <h2>{{ matter }}{% if lines[0].matter_number %} ({{ lines[0].matter_number }}){% endif %}</h2>
 <table class="lines">
-  <tr><th style="width:12%">Date</th><th>Description</th><th class="num" style="width:9%">Hours</th><th class="num" style="width:11%">Rate</th><th class="num" style="width:13%">Amount</th></tr>
+  <tr><th style="width:12%">Date</th>{% if multi_tk %}<th style="width:6%">By</th>{% endif %}<th>Description</th><th class="num" style="width:9%">Hours</th><th class="num" style="width:11%">Rate</th><th class="num" style="width:13%">Amount</th></tr>
   {% for ln in lines %}
   <tr>
     <td>{{ ln.work_date }}</td>
+    {% if multi_tk %}<td title="{{ ln.tk_name }}">{{ ln.tk_initials }}</td>{% endif %}
     <td>{{ ln.narrative }}</td>
     <td class="num">{{ ln.tenths | hours }}</td>
     <td class="num">{{ ln.rate_cents | money }}</td>
@@ -58,6 +59,17 @@
   {% endfor %}
 </table>
 {% endfor %}
+
+{% if multi_tk %}
+<h2>Timekeeper summary</h2>
+<table class="lines">
+  <tr><th>Timekeeper</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Amount</th></tr>
+  {% for t in timekeepers %}
+  <tr><td>{{ t.name }} ({{ t.initials }}){% if t.class %} · {{ t.class }}{% endif %}</td><td class="num">{{ t.tenths | hours }}</td>
+      <td class="num">{{ t.rate_cents | money }}</td><td class="num">{{ t.cents | money }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
 
 <table class="totals">
   <tr><td>Total hours</td><td class="num">{{ total_tenths | hours }}</td></tr>

@@ -95,11 +95,11 @@ class FakeIMAP:
             assert "PEEK" in args[1], "must not set \\Seen"
             return "OK", [(f"{u} (UID {u} BODY[] {{{len(box[u])}}}".encode(), box[u]) for u in map(int, args[0].split(","))] + [b")"]
     def logout(self): pass
-imap_sync.connect = lambda: FakeIMAP()
+imap_sync.connect = lambda mb: FakeIMAP()
 
 with TestClient(app) as c:
-    n = imap_sync.sync_once()
-    print("imported", n, imap_sync.status)
+    n = imap_sync.sync_user(1)
+    print("imported", n, imap_sync.mailbox_status(imap_sync.mailbox_for(1)))
     assert n == 5, n  # INBOX 2 + Sent 1 + 2 client folders; Junk & Calendar skipped
     fl = {f["path"]: f for f in c.get("/api/folders").json()}
     assert fl["Clients/Acme Logistics/Warehouse lease"]["client_name"] == "Acme Logistics" and fl["Clients/Acme Logistics/Warehouse lease"]["matter_name"] == "Warehouse lease"
@@ -113,10 +113,10 @@ with TestClient(app) as c:
     assert "old" not in em["Lease redlines"]["snippet"]
     assert len(c.get("/api/emails?status=all&folder=Sent%20Items").json()) == 1
     # incremental: nothing new
-    assert imap_sync.sync_once() == 0
+    assert imap_sync.sync_user(1) == 0
     # attorney files the Inbox email into the client folder in Outlook -> re-tagged, no duplicate
     BOXES["Clients/Acme Logistics/Warehouse lease"][5] = BOXES["INBOX"].pop(1)
-    assert imap_sync.sync_once() == 0
+    assert imap_sync.sync_user(1) == 0
     e = [x for x in c.get("/api/emails?status=all").json() if x["subject"] == "Lease redlines"][0]
     assert e["folder"] == "Clients/Acme Logistics/Warehouse lease" and e["matter_name"] == "Warehouse lease", e
     # manual mapping of a non-pattern folder + toggle sync
@@ -125,7 +125,7 @@ with TestClient(app) as c:
     r = c.patch(f"/api/folders/{nid}", json={"client_id": rv, "sync": True}).json(); print("manual map:", r)
     f2 = {f["path"]: f for f in c.get("/api/folders").json()}["Newsletters"]
     assert f2["map_source"] == "manual" and f2["syncing"] and f2["client_name"] == "Rivera Family Trust"
-    imap_sync.sync_once()
+    imap_sync.sync_user(1)
     f3 = {f["path"]: f for f in c.get("/api/folders").json()}["Newsletters"]
     assert f3["map_source"] == "manual" and f3["client_id"] == rv  # refresh keeps manual mapping
     assert c.patch(f"/api/folders/{fl['Junk Email']['id']}", json={"sync": True}).status_code == 200

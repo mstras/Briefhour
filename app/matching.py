@@ -4,7 +4,13 @@ from . import db
 
 
 def _own_addresses() -> set[str]:
+    """Everyone at the firm: users' logins, their mailbox addresses and OWN_ADDRESSES never identify a client."""
     own = {os.environ.get("IMAP_USER", "").lower()}
+    try:
+        own |= {r["a"].lower() for r in db.query("SELECT email a FROM users UNION SELECT username FROM mailboxes "
+                                                 "WHERE username IS NOT NULL") if r["a"]}
+    except Exception:
+        pass
     own |= {a.strip().lower() for a in os.environ.get("OWN_ADDRESSES", "").split(",") if a.strip()}
     return {a for a in own if a}
 

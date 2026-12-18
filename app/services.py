@@ -22,6 +22,10 @@ class NotFound(Exception):
     pass
 
 
+class Forbidden(Exception):
+    pass
+
+
 class Conflict(Exception):
     pass
 
@@ -70,8 +74,10 @@ MATTER_SQL = ("SELECT m.*, c.uid client_uid, c.name client_name FROM matters m J
 ENTRY_SQL = ("SELECT t.*, c.uid client_uid, c.name client_name, c.code client_code, m.uid matter_uid, m.name matter_name, "
              "m.number matter_number, m.client_matter_id, i.uid invoice_uid, i.number invoice_number, "
              "e.subject email_subject, e.message_id email_message_id, e.folder email_folder, e.from_addr email_from, "
-             "e.sent_at email_sent_at "
+             "e.sent_at email_sent_at, u.uid user_uid, u.name tk_name, u.email tk_email, u.timekeeper_id tk_id, "
+             "u.timekeeper_class tk_class "
              "FROM time_entries t JOIN clients c ON c.id=t.client_id LEFT JOIN matters m ON m.id=t.matter_id "
+             "LEFT JOIN users u ON u.id=t.user_id "
              "LEFT JOIN invoices i ON i.id=t.invoice_id LEFT JOIN emails e ON e.id=t.email_id")
 
 
@@ -90,7 +96,9 @@ def entry_out(t: dict) -> dict:
         "narrative": t["narrative"], "task_code": t["task_code"], "activity_code": t["activity_code"],
         "billed": t["invoice_id"] is not None, "invoice_id": t["invoice_id"], "invoice_uid": t.get("invoice_uid"),
         "invoice_number": t.get("invoice_number"),
-        "timekeeper": {"id": f["timekeeper_id"], "name": f["timekeeper_name"], "classification": f["timekeeper_class"]},
+        "user_id": t.get("user_id"), "user_uid": t.get("user_uid"),
+        "timekeeper": {"id": t.get("tk_id") or f["timekeeper_id"], "name": t.get("tk_name") or f["timekeeper_name"],
+                       "classification": t.get("tk_class") or f["timekeeper_class"], "email": t.get("tk_email")},
         "source": ({"type": "email", "email_id": t["email_id"], "subject": t.get("email_subject"),
                     "message_id": t.get("email_message_id"), "folder": t.get("email_folder"),
                     "from": t.get("email_from"), "sent_at": t.get("email_sent_at")}
@@ -258,20 +266,51 @@ def _date(v) -> str:
         raise Invalid("work_date must be YYYY-MM-DD")
 
 
+def _resolve_user(d: dict) -> int | None:
+    """Whose time this is. UI users log their own time unless they may edit everyone's; the API may name anyone."""
+    from . import accounts
+    me = accounts.me()
+    ref = d.get("user_id") or d.get("user_uid")
+    if ref in (None, ""):
+        if me:
+            return me["id"]
+        return d.get("_default_user_id")
+    row = db.query("SELECT id FROM users WHERE (id=? OR uid=?) AND active=1", (ref if isinstance(ref, int) else -1, str(ref)), one=True)
+    if not row:
+        raise Invalid(f"unknown timekeeper {ref}")
+    if me and row["id"] != me["id"] and not accounts.can("time.edit_all", me):
+        raise Forbidden("you can only log your own time")
+    return row["id"]
+
+
+def _may_touch(entry: dict) -> None:
+    from . import accounts
+    me = accounts.me()
+    if me and entry.get("user_id") != me["id"] and not accounts.can("time.edit_all", me):
+        raise Forbidden("you can only change your own time entries")
+
+
 def create_entry(d: dict) -> dict:
     cid = _resolve_client(d.get("client_id") or d.get("client_uid"))
     mid = _resolve_matter(d.get("matter_id") or d.get("matter_uid"), cid)
+    user_id = _resolve_user(d)
     narrative = (d.get("narrative") or "").strip()
     if not narrative:
         raise Invalid("narrative is required")
     tenths = _tenths(d)
     rate = d["rate_cents"] if d.get("rate_cents") is not None else (
-        _cents(d["rate"]) if d.get("rate") is not None else billing.resolve_rate(cid, mid))
+        _cents(d["rate"]) if d.get("rate") is not None else billing.resolve_rate(cid, mid, user_id))
     email_id = d.get("email_id")
+    if email_id:
+        from . import accounts
+        me = accounts.me()
+        owner = db.query("SELECT user_id FROM emails WHERE id=?", (email_id,), one=True)
+        if not owner or (me and owner["user_id"] != me["id"]):
+            raise Invalid("unknown email")
     tid = db.execute(
-        "INSERT INTO time_entries(email_id,client_id,matter_id,work_date,tenths,rate_cents,narrative,dictation_raw,"
-        "task_code,activity_code) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (email_id, cid, mid, _date(d.get("work_date")), tenths, rate, narrative, crypto.enc(d.get("dictation_raw")),
+        "INSERT INTO time_entries(user_id,email_id,client_id,matter_id,work_date,tenths,rate_cents,narrative,dictation_raw,"
+        "task_code,activity_code) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (user_id, email_id, cid, mid, _date(d.get("work_date")), tenths, rate, narrative, crypto.enc(d.get("dictation_raw")),
          (d.get("task_code") or None), (d.get("activity_code") or None)))
     if email_id:
         db.execute("UPDATE emails SET status='logged', client_id=COALESCE(client_id,?), matter_id=COALESCE(matter_id,?) "
@@ -285,8 +324,10 @@ def update_entry(tid: int, d: dict) -> dict:
     cur = db.query("SELECT * FROM time_entries WHERE id=?", (tid,), one=True)
     if not cur:
         raise NotFound(f"time entry {tid}")
+    _may_touch(cur)
     if cur["invoice_id"]:
         raise Conflict("Entry is on an invoice; void the invoice first")
+    user_id = _resolve_user(d) if ("user_id" in d or "user_uid" in d) and (d.get("user_id") or d.get("user_uid")) else cur["user_id"]
     cid = _resolve_client(d.get("client_id") or d.get("client_uid")) if ("client_id" in d or "client_uid" in d) else cur["client_id"]
     mid = (_resolve_matter(d.get("matter_id") or d.get("matter_uid"), cid)
            if ("matter_id" in d or "matter_uid" in d) else (cur["matter_id"] if cid == cur["client_id"] else None))
@@ -298,13 +339,13 @@ def update_entry(tid: int, d: dict) -> dict:
         rate = d["rate_cents"]
     elif d.get("rate") is not None:
         rate = _cents(d["rate"])
-    elif cid != cur["client_id"] or mid != cur["matter_id"]:
-        rate = billing.resolve_rate(cid, mid)
+    elif cid != cur["client_id"] or mid != cur["matter_id"] or user_id != cur["user_id"]:
+        rate = billing.resolve_rate(cid, mid, user_id)
     else:
         rate = cur["rate_cents"]
-    db.execute("UPDATE time_entries SET client_id=?,matter_id=?,work_date=?,tenths=?,rate_cents=?,narrative=?,"
+    db.execute("UPDATE time_entries SET user_id=?,client_id=?,matter_id=?,work_date=?,tenths=?,rate_cents=?,narrative=?,"
                "task_code=?,activity_code=? WHERE id=?",
-               (cid, mid, _date(d.get("work_date") or cur["work_date"]), tenths, rate, narrative,
+               (user_id, cid, mid, _date(d.get("work_date") or cur["work_date"]), tenths, rate, narrative,
                 d["task_code"] or None if "task_code" in d else cur["task_code"],
                 d["activity_code"] or None if "activity_code" in d else cur["activity_code"], tid))
     out = get_entry(tid)
@@ -316,6 +357,7 @@ def delete_entry(tid: int) -> None:
     cur = db.query("SELECT * FROM time_entries WHERE id=?", (tid,), one=True)
     if not cur:
         raise NotFound(f"time entry {tid}")
+    _may_touch(cur)
     if cur["invoice_id"]:
         raise Conflict("Entry is on an invoice; void the invoice first")
     if on_hold(cur["client_id"], cur["matter_id"]):

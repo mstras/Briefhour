@@ -6,6 +6,8 @@ import math
 import os
 import secrets
 import tempfile
+import time
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -15,19 +17,22 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
+from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
 @asynccontextmanager
 async def lifespan(app):
-    if not APP_PASSWORD and os.environ.get("ALLOW_NO_PASSWORD") != "1":
-        raise RuntimeError("APP_PASSWORD is required (PointOne holds privileged client email). "
-                           "Set ALLOW_NO_PASSWORD=1 only for local testing.")
     db.init()
+    first_start = not db.query("SELECT 1 FROM users LIMIT 1", one=True)
+    if first_start and not os.environ.get("APP_PASSWORD") and not DEV_NO_AUTH:
+        raise RuntimeError("APP_PASSWORD is required on first start to create the administrator account "
+                           "(with ADMIN_EMAIL). PointOne holds privileged client email. "
+                           "Set ALLOW_NO_PASSWORD=1 only for local testing.")
+    accounts.bootstrap()
     crypto.key_bytes()
     audit.log("app.started", actor="system")
     if os.environ.get("DISABLE_RETENTION_JOB") != "1":
@@ -43,31 +48,87 @@ async def lifespan(app):
 app = FastAPI(title="PointOne", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# Authorization: first matching rule wins; anything not listed requires "admin" (deny by default).
+# None = any signed-in user. "a|b" = either permission.
+ROUTE_RULES = [
+    (r"^/api/me(/|$)", None, None),
+    (r"^/api/(status|settings|timekeepers)$", "GET", None),
+    (r"^/api/(emails|folders|sync|ai/suggest|oauth/ms)(/|$)", None, "inbox"),
+    (r"^/api/(transcribe|polish)$", None, "inbox|time.own"),
+    (r"^/api/entries\.csv$", "GET", "export"),
+    (r"^/api/entries(/|$)", "GET", "time.own|time.view_all"),
+    (r"^/api/entries(/|$)", None, "time.own|time.edit_all"),
+    (r"^/api/ai/review$", None, "time.own|time.view_all"),
+    (r"^/api/clients$", "GET", "clients.view"),
+    (r"^/api/(clients|matters|rules)(/|$)", None, "clients.manage"),
+    (r"^/api/invoices(/|$)", None, "invoices"),
+    (r"^/invoices/", "GET", "invoices"),
+    (r"^/api/export/presets$", "GET", "export"),
+    (r"^/api/export$", "GET", "export"),
+    (r"^/api/legal-hold$", None, "legal_hold"),
+]
+_RULES = [(re.compile(rx), m, perm) for rx, m, perm in ROUTE_RULES]
+PUBLIC = {"/api/login", "/api/login/mfa", "/api/health"}
+SETUP_ALLOWED = ("/api/me", "/api/logout")  # reachable while a password change / MFA enrollment is pending
+
+
+def required_perm(method: str, path: str) -> str | None:
+    for rx, m, perm in _RULES:
+        if rx.search(path) and (m is None or m == method):
+            return perm
+    return "admin"
+
+
+def _deny(code: int, detail: str, reason: str | None = None) -> JSONResponse:
+    return JSONResponse({"detail": detail, **({"code": reason} if reason else {})}, status_code=code)
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     p = request.url.path
     audit.ip_var.set(request.client.host if request.client else None)
     if p.startswith("/api/v1"):
         tok = (request.headers.get("authorization") or "")[7:].strip()
-        row = db.query("SELECT id, name FROM api_tokens WHERE token_hash=?", (api_v1.hash_token(tok),), one=True) if tok else None
-        audit.actor_var.set(f"api:{row['name']}#{row['id']}" if row else "api:anonymous")
+        row = db.query("SELECT t.id, t.name, u.email FROM api_tokens t LEFT JOIN users u ON u.id=t.user_id "
+                       "WHERE token_hash=?", (api_v1.hash_token(tok),), one=True) if tok else None
+        audit.actor_var.set(f"api:{row['name']}#{row['id']}" + (f" ({row['email']})" if row and row["email"] else "")
+                            if row else "api:anonymous")
         resp = await call_next(request)
         if not p.startswith(("/api/v1/docs", "/api/v1/openapi")):
             # access log for integrations: method, path and outcome (query values are not recorded)
             audit.log("api.request", method=request.method, path=p, status=resp.status_code,
                       params=sorted(request.query_params.keys()) or None)
     else:
-        audit.actor_var.set("user")
+        audit.actor_var.set("anonymous")
         protected = p.startswith("/api/") or p.startswith("/invoices/")
+        resp = None
         if protected and request.method in ("POST", "PUT", "PATCH", "DELETE") and not security.origin_ok(request.headers):
-            resp = JSONResponse({"detail": "cross-site request blocked"}, status_code=403)
-        elif (APP_PASSWORD and protected and p not in ("/api/login", "/api/health")
-              and not security.session_valid(request.session, request.headers.get("x-background") == "1")):
-            if request.session.get("auth"):
-                request.session.clear()
-                audit.log("session.expired")
-            resp = JSONResponse({"detail": "login required"}, status_code=401)
-        else:
+            resp = _deny(403, "cross-site request blocked")
+        elif protected and p not in PUBLIC:
+            user = None
+            if DEV_NO_AUTH and not db.query("SELECT 1 FROM users WHERE password_hash IS NOT NULL", one=True):
+                user = db.query("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1", one=True)
+            else:
+                user = accounts.session_user(request.session, request.headers.get("x-background") == "1")
+                if not user and request.session.get("uid"):
+                    request.session.clear()
+                    audit.log("session.expired")
+            if not user:
+                resp = _deny(401, "login required")
+            else:
+                accounts.current.set(user)
+                audit.actor_var.set(f"user:{user['email']}")
+                setup = not p.startswith(SETUP_ALLOWED)
+                if user["must_change_password"] and setup:
+                    resp = _deny(403, "Choose a new password to continue.", "password_change")
+                elif accounts.mfa_required() and not user["mfa_enabled"] and setup:
+                    resp = _deny(403, "Set up two-factor authentication to continue.", "mfa_enroll")
+                else:
+                    need = required_perm(request.method, p)
+                    if need and not any(accounts.can(x, user) for x in need.split("|")):
+                        audit.log("access.denied", method=request.method, path=p)
+                        resp = _deny(403, "You don't have permission for this.")
+        if resp is None:
             resp = await call_next(request)
     security.apply_headers(p, resp.headers)
     return resp
@@ -81,7 +142,16 @@ app.add_middleware(SessionMiddleware, secret_key=os.environ.get("SECRET_KEY") or
 
 # ---------- auth / meta ----------
 class Login(BaseModel):
+    email: str = ""
     password: str
+
+
+def _me_payload(u: dict) -> dict:
+    mb = imap_sync.mailbox_for(u["id"])
+    return {**accounts.public(u), "perms": sorted(accounts.perms(u)), "roles": accounts.ROLE_LABELS,
+            "require_mfa": accounts.mfa_required(), "mailbox": imap_sync.mailbox_status(mb),
+            "recovery_codes_left": db.query("SELECT COUNT(*) n FROM recovery_codes WHERE user_id=? AND used_at IS NULL",
+                                            (u["id"],), one=True)["n"]}
 
 
 @app.post("/api/login")
@@ -89,16 +159,57 @@ def login(body: Login, request: Request):
     ip = request.client.host if request.client else "?"
     wait = security.locked_for(ip)
     if wait:
-        audit.log("login.locked_out")
+        audit.log("login.locked_out", email=body.email)
         raise HTTPException(429, f"Too many attempts. Try again in {wait // 60 + 1} minutes.")
-    if not APP_PASSWORD or security.check_password(body.password):
-        security.clear_fails(ip)
-        security.start_session(request.session)
-        audit.log("login.succeeded")
-        return {"ok": True}
-    security.record_fail(ip)
-    audit.log("login.failed")
-    raise HTTPException(401, "Wrong password")
+    email = body.email.strip().lower()
+    if not email and db.query("SELECT COUNT(*) n FROM users", one=True)["n"] == 1:
+        email = db.query("SELECT email FROM users", one=True)["email"]  # single-user installs upgraded from 0.4
+    u, err = accounts.authenticate(email, body.password)
+    if err:
+        security.record_fail(ip)
+        audit.log("login.failed", email=email, reason=err)
+        if err == "locked":
+            raise HTTPException(429, "This account is temporarily locked after repeated failures. Try again later.")
+        raise HTTPException(401, "Wrong email or password")
+    security.clear_fails(ip)
+    audit.actor_var.set(f"user:{u['email']}")
+    if u["mfa_enabled"]:
+        request.session.clear()
+        request.session.update(mfa_uid=u["id"], mfa_at=time.time())
+        audit.log("login.password_ok_mfa_pending")
+        return {"mfa_required": True}
+    accounts.start_session(request.session, u)
+    audit.log("login.succeeded")
+    return {"ok": True, "me": _me_payload(accounts.get(u["id"]))}
+
+
+class MfaIn(BaseModel):
+    code: str
+
+
+@app.post("/api/login/mfa")
+def login_mfa(body: MfaIn, request: Request):
+    uid, at = request.session.get("mfa_uid"), request.session.get("mfa_at", 0)
+    if not uid or time.time() - at > 300:
+        request.session.clear()
+        raise HTTPException(401, "Sign-in expired; enter your password again.")
+    u = accounts.get(uid)
+    audit.actor_var.set(f"user:{u['email']}")
+    ip = request.client.host if request.client else "?"
+    if security.locked_for(ip):
+        raise HTTPException(429, "Too many attempts. Try again later.")
+    step = accounts.totp_verify(crypto.dec(u["mfa_secret"]), body.code, u["mfa_last_counter"])
+    if step is not None:
+        db.execute("UPDATE users SET mfa_last_counter=? WHERE id=?", (step, uid))
+    elif accounts.use_recovery_code(uid, body.code.strip()):
+        audit.log("mfa.recovery_code_used")
+    else:
+        security.record_fail(ip)
+        audit.log("login.mfa_failed")
+        raise HTTPException(401, "That code didn't match. Try the current code from your app, or a recovery code.")
+    accounts.start_session(request.session, accounts.get(uid))
+    audit.log("login.succeeded", mfa=True)
+    return {"ok": True, "me": _me_payload(accounts.get(uid))}
 
 
 @app.post("/api/logout")
@@ -110,10 +221,282 @@ def logout(request: Request):
 
 @app.post("/api/logout-everywhere")
 def logout_everywhere(request: Request):
+    """Admin: sign every user out of every device."""
     security.bump_epoch()
     request.session.clear()
     audit.log("session.revoked_all")
     return {"ok": True}
+
+
+# ---------- my account ----------
+@app.get("/api/me")
+def me_get():
+    return _me_payload(accounts.me())
+
+
+class PasswordIn(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/api/me/password")
+def me_password(body: PasswordIn, request: Request):
+    u = accounts.me()
+    if not accounts.verify_password(body.current, u["password_hash"]):
+        audit.log("password.change_failed")
+        raise HTTPException(400, "Current password is wrong.")
+    try:
+        accounts.set_password(u["id"], body.new)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    accounts.start_session(request.session, accounts.get(u["id"]))  # other devices are signed out
+    audit.log("password.changed")
+    return {"ok": True}
+
+
+@app.post("/api/me/sign-out-everywhere")
+def me_sign_out_everywhere(request: Request):
+    u = accounts.me()
+    db.execute("UPDATE users SET session_epoch=session_epoch+1 WHERE id=?", (u["id"],))
+    request.session.clear()
+    audit.log("session.revoked_own")
+    return {"ok": True}
+
+
+@app.post("/api/me/mfa/start")
+def me_mfa_start():
+    u = accounts.me()
+    if u["mfa_enabled"]:
+        raise HTTPException(409, "Two-factor authentication is already on.")
+    secret = accounts.new_totp_secret()
+    db.execute("UPDATE users SET mfa_secret=?, mfa_last_counter=NULL WHERE id=?", (crypto.enc(secret), u["id"]))
+    uri = accounts.otpauth_uri(secret, u["email"])
+    return {"secret": secret, "uri": uri, "qr": accounts.qr_svg(uri)}
+
+
+@app.post("/api/me/mfa/confirm")
+def me_mfa_confirm(body: MfaIn, request: Request):
+    u = accounts.me()
+    if u["mfa_enabled"] or not u["mfa_secret"]:
+        raise HTTPException(409, "Start setup first.")
+    step = accounts.totp_verify(crypto.dec(u["mfa_secret"]), body.code, None)
+    if step is None:
+        raise HTTPException(400, "That code didn't match. Check the time on your phone and try the next code.")
+    db.execute("UPDATE users SET mfa_enabled=1, mfa_last_counter=?, session_epoch=session_epoch+1 WHERE id=?", (step, u["id"]))
+    codes = accounts.new_recovery_codes(u["id"])
+    accounts.start_session(request.session, accounts.get(u["id"]))
+    audit.log("mfa.enabled")
+    return {"ok": True, "recovery_codes": codes}
+
+
+class ConfirmIn(BaseModel):
+    password: str
+    code: str | None = None
+
+
+@app.post("/api/me/mfa/disable")
+def me_mfa_disable(body: ConfirmIn):
+    u = accounts.me()
+    if accounts.mfa_required():
+        raise HTTPException(403, "Your firm requires two-factor authentication.")
+    if not accounts.verify_password(body.password, u["password_hash"]):
+        raise HTTPException(400, "Password is wrong.")
+    db.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL, mfa_last_counter=NULL WHERE id=?", (u["id"],))
+    db.execute("DELETE FROM recovery_codes WHERE user_id=?", (u["id"],))
+    audit.log("mfa.disabled")
+    return {"ok": True}
+
+
+@app.post("/api/me/recovery-codes")
+def me_recovery_codes(body: ConfirmIn):
+    u = accounts.me()
+    if not u["mfa_enabled"]:
+        raise HTTPException(409, "Turn on two-factor authentication first.")
+    if not accounts.verify_password(body.password, u["password_hash"]):
+        raise HTTPException(400, "Password is wrong.")
+    audit.log("mfa.recovery_codes_regenerated")
+    return {"recovery_codes": accounts.new_recovery_codes(u["id"])}
+
+
+class MailboxIn(BaseModel):
+    host: str | None = None
+    port: int = 993
+    username: str | None = None
+    auth: str = "password"
+    password: str | None = None       # write-only; omit to keep the stored one
+    folders_mode: str = "auto"
+    since_days: int = 14
+    active: bool = True
+
+
+@app.get("/api/me/mailbox")
+def me_mailbox():
+    u = accounts.me()
+    mb = imap_sync.mailbox_for(u["id"])
+    out = {"host": "", "port": 993, "username": u["email"], "auth": "password", "folders_mode": "auto", "since_days": 14,
+           "active": True, "password_set": False}
+    if mb:
+        out.update({k: mb[k] for k in ("host", "port", "username", "auth", "folders_mode", "since_days")},
+                   active=bool(mb["active"]), password_set=bool(mb["password_enc"]))
+    return {**out, "status": imap_sync.mailbox_status(mb), "microsoft": ms_oauth.status(mb), "can_inbox": accounts.can("inbox")}
+
+
+@app.put("/api/me/mailbox")
+def me_mailbox_put(body: MailboxIn):
+    u = accounts.me()
+    if body.auth not in ("password", "xoauth2_ms"):
+        raise HTTPException(400, "auth must be password or xoauth2_ms")
+    if not 1 <= body.since_days <= 365 or not 1 <= body.port <= 65535:
+        raise HTTPException(400, "invalid port or sync window")
+    host = (body.host or "").strip() or ("outlook.office365.com" if body.auth == "xoauth2_ms" else "")
+    mb = imap_sync.mailbox_for(u["id"])
+    pw = crypto.enc(body.password) if body.password else (mb["password_enc"] if mb else None)
+    vals = (host, body.port, (body.username or "").strip(), body.auth, pw, body.folders_mode.strip() or "auto",
+            body.since_days, int(body.active))
+    if mb:
+        db.execute("UPDATE mailboxes SET host=?, port=?, username=?, auth=?, password_enc=?, folders_mode=?, since_days=?, "
+                   "active=? WHERE id=?", (*vals, mb["id"]))
+    else:
+        db.execute("INSERT INTO mailboxes(host,port,username,auth,password_enc,folders_mode,since_days,active,user_id) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)", (*vals, u["id"]))
+    audit.log("mailbox.updated", host=host, username=body.username, auth=body.auth, password_changed=bool(body.password))
+    return {"ok": True}
+
+
+@app.post("/api/me/mailbox/test")
+async def me_mailbox_test():
+    mb = imap_sync.mailbox_for(accounts.me()["id"])
+    if not mb:
+        raise HTTPException(400, "Save your mailbox settings first.")
+    def probe():
+        M = imap_sync.connect(mb)
+        try:
+            return len(imap_sync.list_folders(M))
+        finally:
+            M.logout()
+    try:
+        n = await run_in_threadpool(probe)
+    except Exception as ex:
+        raise HTTPException(502, f"Could not connect: {ex}")
+    return {"ok": True, "folders": n}
+
+
+# ---------- users (admin) ----------
+class UserIn(BaseModel):
+    email: str
+    name: str
+    role: str = "attorney"
+    timekeeper_id: str | None = None
+    timekeeper_class: str | None = None
+    rate: float | None = None
+
+
+class UserPatch(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    active: bool | None = None
+    timekeeper_id: str | None = None
+    timekeeper_class: str | None = None
+    rate: float | None = None
+
+
+@app.get("/api/users")
+def users_list():
+    rows = db.query("SELECT * FROM users ORDER BY active DESC, name COLLATE NOCASE")
+    mbs = {m["user_id"]: m for m in db.query("SELECT * FROM mailboxes")}
+    return {"users": [{**accounts.public(u), "mailbox": imap_sync.mailbox_status(mbs.get(u["id"]))} for u in rows],
+            "roles": accounts.ROLE_LABELS, "role_perms": {r: sorted(p) for r, p in accounts.ROLES.items()},
+            "classes": accounts.TK_CLASSES, "require_mfa": accounts.mfa_required()}
+
+
+@app.post("/api/users")
+def users_create(body: UserIn):
+    try:
+        u, temp = accounts.create_user(body.email, body.name, body.role, timekeeper_id=body.timekeeper_id,
+                                       timekeeper_class=body.timekeeper_class, rate_cents=_cents(body.rate))
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    audit.log("user.created", "user", u["id"], email=u["email"], role=u["role"])
+    return {"user": accounts.public(u), "temporary_password": temp}
+
+
+def _guard_last_admin(uid: int, role: str | None, active: bool | None) -> None:
+    u = accounts.get(uid)
+    if u["role"] == "admin" and u["active"] and ((role and role != "admin") or active is False) and accounts.active_admins() <= 1:
+        raise HTTPException(409, "Keep at least one active administrator.")
+
+
+@app.patch("/api/users/{uid}")
+def users_patch(uid: int, body: UserPatch):
+    u = accounts.get(uid)
+    if not u:
+        raise HTTPException(404)
+    d = body.model_dump(exclude_unset=True)
+    if "role" in d and d["role"] not in accounts.ROLES:
+        raise HTTPException(400, "unknown role")
+    _guard_last_admin(uid, d.get("role"), d.get("active"))
+    if "rate" in d:
+        d["rate_cents"] = _cents(d.pop("rate"))
+    if "active" in d:
+        d["active"] = int(d["active"])
+    if d:
+        bump = ", session_epoch=session_epoch+1" if ("role" in d or d.get("active") == 0) else ""
+        db.execute(f"UPDATE users SET {', '.join(f'{k}=?' for k in d)}{bump} WHERE id=?", (*d.values(), uid))
+    audit.log("user.updated", "user", uid, **d)
+    return {"user": accounts.public(accounts.get(uid))}
+
+
+@app.post("/api/users/{uid}/reset-password")
+def users_reset_password(uid: int):
+    if not accounts.get(uid):
+        raise HTTPException(404)
+    temp = accounts.temp_password()
+    db.execute("UPDATE users SET password_hash=?, must_change_password=1, failed_logins=0, locked_until=NULL, "
+               "session_epoch=session_epoch+1 WHERE id=?", (accounts.hash_password(temp), uid))
+    audit.log("user.password_reset", "user", uid)
+    return {"temporary_password": temp}
+
+
+@app.post("/api/users/{uid}/reset-mfa")
+def users_reset_mfa(uid: int):
+    db.execute("UPDATE users SET mfa_enabled=0, mfa_secret=NULL, mfa_last_counter=NULL, session_epoch=session_epoch+1 "
+               "WHERE id=?", (uid,))
+    db.execute("DELETE FROM recovery_codes WHERE user_id=?", (uid,))
+    audit.log("user.mfa_reset", "user", uid)
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/sign-out")
+def users_sign_out(uid: int):
+    db.execute("UPDATE users SET session_epoch=session_epoch+1 WHERE id=?", (uid,))
+    audit.log("user.signed_out", "user", uid)
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/unlock")
+def users_unlock(uid: int):
+    db.execute("UPDATE users SET failed_logins=0, locked_until=NULL WHERE id=?", (uid,))
+    audit.log("user.unlocked", "user", uid)
+    return {"ok": True}
+
+
+class RequireMfaIn(BaseModel):
+    on: bool
+
+
+@app.put("/api/security/require-mfa")
+def require_mfa(body: RequireMfaIn):
+    if body.on and not accounts.me()["mfa_enabled"]:
+        raise HTTPException(409, "Turn on two-factor authentication for your own account first.")
+    db.set_setting("require_mfa", "1" if body.on else "0")
+    audit.log("security.require_mfa", on=body.on)
+    return {"ok": True}
+
+
+@app.get("/api/timekeepers")
+def timekeepers():
+    return db.query("SELECT id, name, timekeeper_id, timekeeper_class, role FROM users WHERE active=1 "
+                    "AND role IN ('admin','attorney','paralegal') ORDER BY name COLLATE NOCASE")
 
 
 @app.get("/api/health")
@@ -123,20 +506,23 @@ def health():
 
 @app.get("/api/status")
 def status():
-    return {"imap": imap_sync.status, "ai": ai.status(),
-            "whisper_model": os.environ.get("WHISPER_MODEL", "base.en"),
-            "auth_required": bool(APP_PASSWORD)}
+    u = accounts.me()
+    st = imap_sync.mailbox_status(imap_sync.mailbox_for(u["id"]))
+    return {"imap": st, "ai": ai.status(), "whisper_model": os.environ.get("WHISPER_MODEL", "base.en"),
+            "me": {"id": u["id"], "name": u["name"], "role": u["role"], "perms": sorted(accounts.perms(u))}}
 
 
 @app.get("/api/settings")
 def settings():
     e = os.environ.get
+    mb = imap_sync.mailbox_for(accounts.me()["id"])
     return {
-        "mail": {"host": imap_sync._cfg()["host"], "user": e("IMAP_USER", ""),
-                 "auth": "Microsoft 365 / Outlook (OAuth2)" if ms_oauth.enabled() else "Password / app password",
-                 "folders_mode": e("IMAP_FOLDERS", "auto"), "since_days": e("IMAP_SINCE_DAYS", "14"),
-                 "poll_seconds": e("IMAP_POLL_SECONDS", "120"), "sync": imap_sync.status},
-        "microsoft": ms_oauth.status(),
+        "mail": {"host": mb["host"] if mb else "", "user": mb["username"] if mb else "",
+                 "auth": "Microsoft 365 / Outlook (OAuth2)" if ms_oauth.is_ms(mb) else "Password / app password",
+                 "folders_mode": mb["folders_mode"] if mb else "auto", "since_days": mb["since_days"] if mb else 14,
+                 "poll_seconds": imap_sync.interval(), "sync": imap_sync.mailbox_status(mb)},
+        "microsoft": ms_oauth.status(mb),
+        "is_admin": accounts.can("admin"),
         "folders": {"pattern": e("FOLDER_PATTERN", "Clients/{client}/{matter}"),
                     "auto_create": e("FOLDER_AUTO_CREATE", "1") == "1"},
         "ai": {**ai.status(), "ack_phrase": ai.ACK_PHRASE, "providers": ai.PROVIDERS},
@@ -144,37 +530,49 @@ def settings():
 
 
 # ---------- Microsoft 365 sign-in ----------
+def _my_mailbox() -> dict:
+    mb = imap_sync.mailbox_for(accounts.me()["id"])
+    if not mb:
+        raise HTTPException(400, "Set up your mailbox first (Settings → My account).")
+    return mb
+
+
 @app.post("/api/oauth/ms/start")
 def ms_start():
     try:
-        return ms_oauth.start()
+        return ms_oauth.start(_my_mailbox())
+    except HTTPException:
+        raise
     except Exception as ex:
         raise HTTPException(400, str(ex))
 
 
 @app.get("/api/oauth/ms/status")
 def ms_status():
-    return ms_oauth.status()
+    return ms_oauth.status(imap_sync.mailbox_for(accounts.me()["id"]))
 
 
 @app.post("/api/oauth/ms/disconnect")
 def ms_disconnect():
-    ms_oauth.disconnect()
+    ms_oauth.disconnect(_my_mailbox())
+    audit.log("mailbox.microsoft_disconnected")
     return {"ok": True}
 
 
 # ---------- folders ----------
 @app.get("/api/folders")
 def list_folders():
+    uid = accounts.me()["id"]
+    mb = imap_sync.mailbox_for(uid)
     rows = db.query("SELECT f.*, c.name client_name, m.name matter_name FROM folders f "
                     "LEFT JOIN clients c ON c.id=f.client_id LEFT JOIN matters m ON m.id=f.matter_id "
-                    "ORDER BY f.path COLLATE NOCASE")
+                    "WHERE f.user_id=? ORDER BY f.path COLLATE NOCASE", (uid,))
     counts = {r["folder"]: r for r in db.query(
-        "SELECT folder, SUM(status='new') new, COUNT(*) total FROM emails GROUP BY folder")}
+        "SELECT folder, SUM(status='new') new, COUNT(*) total FROM emails WHERE user_id=? GROUP BY folder", (uid,))}
     for r in rows:
         c = counts.get(r["path"], {})
         r["new"], r["total"] = c.get("new") or 0, c.get("total") or 0
-        r["syncing"] = folders.should_sync(r)
+        r["syncing"] = folders.should_sync(r, mb["folders_mode"] if mb else None)
     known = {r["path"] for r in rows}
     for path, c in counts.items():  # emails from folders not (yet) listed, e.g. before the first LIST
         if path not in known:
@@ -186,7 +584,7 @@ def list_folders():
 @app.post("/api/folders/refresh")
 async def refresh_folders():
     try:
-        rows = await run_in_threadpool(imap_sync.refresh_folders)
+        rows = await run_in_threadpool(imap_sync.refresh_folders, accounts.me()["id"])
     except Exception as ex:
         raise HTTPException(502, f"Could not list folders: {ex}")
     return {"folders": len(rows)}
@@ -202,7 +600,7 @@ class FolderPatch(BaseModel):
 
 @app.patch("/api/folders/{fid}")
 def patch_folder(fid: int, p: FolderPatch):
-    f = db.query("SELECT * FROM folders WHERE id=?", (fid,), one=True)
+    f = db.query("SELECT * FROM folders WHERE id=? AND user_id=?", (fid, accounts.me()["id"]), one=True)
     if not f:
         raise HTTPException(404)
     sent = p.model_dump(exclude_unset=True)
@@ -216,13 +614,13 @@ def patch_folder(fid: int, p: FolderPatch):
         db.execute("UPDATE folders SET sync=NULL WHERE id=?", (fid,))
     elif p.sync is not None:
         db.execute("UPDATE folders SET sync=? WHERE id=?", (int(p.sync), fid))
-    return {"ok": True, "retagged": folders.apply_mapping_to_emails(f["path"])}
+    return {"ok": True, "retagged": folders.apply_mapping_to_emails(f["path"], f["user_id"])}
 
 
 @app.post("/api/sync")
 async def sync_now():
     try:
-        n = await run_in_threadpool(imap_sync.sync_once)
+        n = await run_in_threadpool(imap_sync.sync_user, accounts.me()["id"])
     except Exception as ex:
         raise HTTPException(502, f"IMAP sync failed: {ex}")
     return {"imported": n}
@@ -268,6 +666,8 @@ def _svc(fn, *a, **k):
         raise HTTPException(409, str(ex))
     except services.Invalid as ex:
         raise HTTPException(400, str(ex))
+    except services.Forbidden as ex:
+        raise HTTPException(403, str(ex))
 
 
 @app.post("/api/clients")
@@ -335,7 +735,7 @@ EMAIL_COLS = ("e.id, e.folder, e.direction, e.from_addr, e.from_name, e.to_addrs
 @app.get("/api/emails")
 def list_emails(status: str = "new", client_id: int | None = None, folder: str = "", q: str = "",
                 limit: int = 100, offset: int = 0):
-    where, args = [], []
+    where, args = ["e.user_id=?"], [accounts.me()["id"]]
     if folder:
         where.append("e.folder=?"); args.append(folder)
     if status != "all":
@@ -363,8 +763,8 @@ def suggest_tenths(word_count: int, direction: str) -> int:
 @app.get("/api/emails/{eid}")
 def get_email(eid: int):
     e = db.query(f"SELECT {EMAIL_COLS}, e.cc_addrs, e.body_text FROM emails e "
-                 "LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN matters m ON m.id=e.matter_id WHERE e.id=?",
-                 (eid,), one=True)
+                 "LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN matters m ON m.id=e.matter_id "
+                 "WHERE e.id=? AND e.user_id=?", (eid, accounts.me()["id"]), one=True)
     if not e:
         raise HTTPException(404)
     crypto.dec_row(e, "body_text", "snippet")
@@ -372,7 +772,8 @@ def get_email(eid: int):
     e["suggested_tenths"] = suggest_tenths(e["word_count"], e["direction"])
     e["counterparties"] = matching.counterparties(e["direction"], e["from_addr"] or "", e["to_addrs"] or "", e["cc_addrs"] or "")
     e["thread"] = db.query("SELECT id, subject, sent_at, from_addr, direction, status FROM emails "
-                           "WHERE thread_key=? AND thread_key!='' AND id!=? ORDER BY sent_at", (e["thread_key"], eid))
+                           "WHERE user_id=? AND thread_key=? AND thread_key!='' AND id!=? ORDER BY sent_at",
+                           (accounts.me()["id"], e["thread_key"], eid))
     e["entries"] = db.query("SELECT * FROM time_entries WHERE email_id=? ORDER BY id", (eid,))
     return e
 
@@ -386,6 +787,8 @@ class EmailPatch(BaseModel):
 
 @app.patch("/api/emails/{eid}")
 def patch_email(eid: int, p: EmailPatch):
+    if not db.query("SELECT 1 FROM emails WHERE id=? AND user_id=?", (eid, accounts.me()["id"]), one=True):
+        raise HTTPException(404)
     fields = p.model_dump(exclude_unset=True)
     remember = fields.pop("remember", None)
     if fields.get("status") not in (None, "new", "logged", "ignored"):
@@ -394,6 +797,8 @@ def patch_email(eid: int, p: EmailPatch):
         db.execute(f"UPDATE emails SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), eid))
     retagged = 0
     if remember and p.client_id:
+        if not accounts.can("clients.manage"):
+            raise HTTPException(403, "Only users who manage clients can save sender rules.")
         create_rule(RuleIn(pattern=remember, client_id=p.client_id, matter_id=p.matter_id))
         retagged = matching.rematch_unassigned()
     return {"ok": True, "retagged": retagged}
@@ -429,8 +834,8 @@ class PolishIn(BaseModel):
 def _polish(text: str, email_id: int | None, client_id: int | None = None) -> dict:
     subject, client = "", ""
     if email_id:
-        e = db.query("SELECT e.subject, c.name FROM emails e LEFT JOIN clients c ON c.id=e.client_id WHERE e.id=?",
-                     (email_id,), one=True) or {}
+        e = db.query("SELECT e.subject, c.name FROM emails e LEFT JOIN clients c ON c.id=e.client_id "
+                     "WHERE e.id=? AND e.user_id=?", (email_id, accounts.me()["id"]), one=True) or {}
         subject, client = e.get("subject") or "", e.get("name") or ""
     if client_id:
         client = (db.query("SELECT name FROM clients WHERE id=?", (client_id,), one=True) or {}).get("name", client)
@@ -451,12 +856,13 @@ def _ai_guard():
 @app.post("/api/ai/suggest/{eid}")
 def ai_suggest(eid: int):
     _ai_guard()
-    e = crypto.dec_row(db.query("SELECT * FROM emails WHERE id=?", (eid,), one=True), "body_text", "snippet")
+    e = crypto.dec_row(db.query("SELECT * FROM emails WHERE id=? AND user_id=?", (eid, accounts.me()["id"]), one=True),
+                       "body_text", "snippet")
     if not e:
         raise HTTPException(404)
     audit.log("ai.suggest", "email", eid, provider=ai.provider())
-    thread = db.query("SELECT COUNT(*) n FROM emails WHERE thread_key=? AND thread_key!='' AND id!=?",
-                      (e["thread_key"], eid), one=True)["n"]
+    thread = db.query("SELECT COUNT(*) n FROM emails WHERE user_id=? AND thread_key=? AND thread_key!='' AND id!=?",
+                      (e["user_id"], e["thread_key"], eid), one=True)["n"]
     try:
         return ai.suggest_for_email(e, thread, list_clients())
     except ai.AIError as ex:
@@ -464,6 +870,7 @@ def ai_suggest(eid: int):
 
 
 class ReviewIn(BaseModel):
+    user_id: int | None = None
     client_id: int | None = None
     start: str | None = None
     end: str | None = None
@@ -472,7 +879,7 @@ class ReviewIn(BaseModel):
 @app.post("/api/ai/review")
 def ai_review(body: ReviewIn):
     _ai_guard()
-    rows = _entries(True, body.client_id, body.start, body.end)
+    rows = _entries(True, body.client_id, body.start, body.end, body.user_id)
     try:
         return ai.review_entries(rows)
     except ai.AIError as ex:
@@ -481,6 +888,7 @@ def ai_review(body: ReviewIn):
 
 # ---------- time entries ----------
 class EntryIn(BaseModel):
+    user_id: int | None = None   # timekeeper; defaults to you
     client_id: int
     matter_id: int | None = None
     email_id: int | None = None
@@ -493,13 +901,20 @@ class EntryIn(BaseModel):
     rate: float | None = None  # override
 
 
-ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, i.number invoice_number, e.subject email_subject "
+ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, i.number invoice_number, "
+             "CASE WHEN e.user_id=? THEN e.subject END email_subject, u.name user_name, u.timekeeper_id tk_id "
              "FROM time_entries t JOIN clients c ON c.id=t.client_id LEFT JOIN matters m ON m.id=t.matter_id "
-             "LEFT JOIN invoices i ON i.id=t.invoice_id LEFT JOIN emails e ON e.id=t.email_id")
+             "LEFT JOIN invoices i ON i.id=t.invoice_id LEFT JOIN emails e ON e.id=t.email_id "
+             "LEFT JOIN users u ON u.id=t.user_id")
 
 
-def _entries(unbilled: bool, client_id: int | None, start: str | None, end: str | None):
-    where, args = [], []
+def _entries(unbilled: bool, client_id: int | None, start: str | None, end: str | None, user_id: int | None = None):
+    me = accounts.me()
+    where, args = [], [me["id"]]
+    if not accounts.can("time.view_all", me):
+        user_id = me["id"]  # people who may only see their own time
+    if user_id:
+        where.append("t.user_id=?"); args.append(user_id)
     if unbilled:
         where.append("t.invoice_id IS NULL")
     if client_id:
@@ -512,16 +927,18 @@ def _entries(unbilled: bool, client_id: int | None, start: str | None, end: str 
 
 
 @app.get("/api/entries")
-def list_entries(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None):
-    rows = _entries(unbilled, client_id, start, end)
+def list_entries(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None,
+                 user_id: int | None = None):
+    rows = _entries(unbilled, client_id, start, end, user_id)
     for r in rows:
         r["amount_cents"] = db.amount_cents(r["tenths"], r["rate_cents"])
     return rows
 
 
 @app.get("/api/entries.csv")
-def entries_csv(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None):
-    return Response(billing.entries_csv(_entries(unbilled, client_id, start, end)), media_type="text/csv",
+def entries_csv(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None,
+                user_id: int | None = None):
+    return Response(billing.entries_csv(_entries(unbilled, client_id, start, end, user_id)), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="time-entries.csv"'})
 
 
@@ -636,7 +1053,8 @@ def put_presets(body: PresetsIn):
 # ---------- API tokens (UI) ----------
 @app.get("/api/tokens")
 def list_tokens():
-    return db.query("SELECT id, name, prefix, scopes, created_at, last_used_at, revoked_at, expires_at FROM api_tokens ORDER BY id DESC")
+    return db.query("SELECT t.id, t.name, prefix, scopes, t.created_at, last_used_at, revoked_at, expires_at, u.name owner "
+                    "FROM api_tokens t LEFT JOIN users u ON u.id=t.user_id ORDER BY t.id DESC")
 
 
 class TokenIn(BaseModel):
@@ -648,7 +1066,7 @@ class TokenIn(BaseModel):
 @app.post("/api/tokens")
 def create_token(body: TokenIn):
     try:
-        t = api_v1.create_token(body.name, body.scopes, body.expires_days)  # the only time the token is shown
+        t = api_v1.create_token(body.name, body.scopes, body.expires_days, accounts.me()["id"])  # shown only now
     except ValueError as ex:
         raise HTTPException(400, str(ex))
     audit.log("api_token.created", "api_token", t["id"], name=body.name, scopes=body.scopes, expires_at=t["expires_at"])
@@ -749,7 +1167,7 @@ def compliance():
 
 @app.post("/api/retention/run")
 def retention_run():
-    return retention.run(dry_run=False, actor="user")
+    return retention.run(dry_run=False)
 
 
 class DestroyIn(BaseModel):
@@ -759,7 +1177,7 @@ class DestroyIn(BaseModel):
 @app.post("/api/retention/destroy-billing")
 def retention_destroy(body: DestroyIn):
     try:
-        return retention.destroy_expired_billing(body.confirm, actor="user")
+        return retention.destroy_expired_billing(body.confirm)
     except ValueError as ex:
         raise HTTPException(400, str(ex))
 
@@ -785,7 +1203,7 @@ def legal_hold(body: HoldIn):
 @app.post("/api/privacy/erase-client/{cid}")
 def erase_client(cid: int, dry_run: bool = True):
     try:
-        return retention.erase_client(cid, dry_run=dry_run, actor="user")
+        return retention.erase_client(cid, dry_run=dry_run)
     except KeyError:
         raise HTTPException(404)
     except PermissionError as ex:

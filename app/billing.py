@@ -25,7 +25,8 @@ def firm() -> dict:
     }
 
 
-def resolve_rate(client_id: int, matter_id: int | None) -> int:
+def resolve_rate(client_id: int, matter_id: int | None, user_id: int | None = None) -> int:
+    """Matter rate → client rate → the timekeeper's standard rate → DEFAULT_RATE. (Per-entry overrides win over all.)"""
     if matter_id:
         m = db.query("SELECT rate_cents FROM matters WHERE id=?", (matter_id,), one=True)
         if m and m["rate_cents"]:
@@ -33,6 +34,10 @@ def resolve_rate(client_id: int, matter_id: int | None) -> int:
     c = db.query("SELECT rate_cents FROM clients WHERE id=?", (client_id,), one=True)
     if c and c["rate_cents"]:
         return c["rate_cents"]
+    if user_id:
+        u = db.query("SELECT rate_cents FROM users WHERE id=?", (user_id,), one=True)
+        if u and u["rate_cents"]:
+            return u["rate_cents"]
     return int(round(float(os.environ.get("DEFAULT_RATE", "300")) * 100))
 
 
@@ -107,16 +112,29 @@ def invoice_data(inv_id: int) -> dict:
         raise KeyError(inv_id)
     client = db.query("SELECT * FROM clients WHERE id=?", (inv["client_id"],), one=True)
     lines = db.query(
-        "SELECT t.*, m.name matter_name, m.number matter_number, m.client_matter_id "
-        "FROM time_entries t LEFT JOIN matters m ON m.id=t.matter_id "
+        "SELECT t.*, m.name matter_name, m.number matter_number, m.client_matter_id, "
+        "u.name tk_name, u.timekeeper_id tk_id, u.timekeeper_class tk_class "
+        "FROM time_entries t LEFT JOIN matters m ON m.id=t.matter_id LEFT JOIN users u ON u.id=t.user_id "
         "WHERE t.invoice_id=? ORDER BY t.work_date, t.id", (inv_id,))
+    f = firm()
     for ln in lines:
         ln["amount_cents"] = db.amount_cents(ln["tenths"], ln["rate_cents"])
+        ln["tk_name"] = ln["tk_name"] or f["timekeeper_name"]
+        ln["tk_id"] = ln["tk_id"] or f["timekeeper_id"]
+        ln["tk_class"] = ln["tk_class"] or f["timekeeper_class"]
+        ln["tk_initials"] = "".join(w[0] for w in (ln["tk_name"] or "").split()[:3]).upper()
     groups: dict[str, list] = {}
     for ln in lines:
         groups.setdefault(ln["matter_name"] or "General", []).append(ln)
-    return {"inv": inv, "client": client, "lines": lines, "groups": groups, "firm": firm(),
-            "total_tenths": sum(l["tenths"] for l in lines)}
+    tks = {}
+    for ln in lines:
+        t = tks.setdefault(ln["tk_name"] or "—", {"name": ln["tk_name"], "initials": ln["tk_initials"], "class": ln["tk_class"],
+                                                   "tenths": 0, "cents": 0, "rate_cents": ln["rate_cents"]})
+        t["tenths"] += ln["tenths"]
+        t["cents"] += ln["amount_cents"]
+    return {"inv": inv, "client": client, "lines": lines, "groups": groups, "firm": f,
+            "total_tenths": sum(l["tenths"] for l in lines), "timekeepers": list(tks.values()),
+            "multi_tk": len(tks) > 1}
 
 
 def invoice_html(inv_id: int) -> str:
@@ -149,14 +167,14 @@ def invoice_ledes(inv_id: int) -> str:
             ymd(inv["period_start"]), ymd(inv["period_end"]), "Legal services", i,
             "F", f"{ln['tenths'] / 10:.1f}", "0.00", f"{ln['amount_cents'] / 100:.2f}",
             ymd(ln["work_date"]), ln["task_code"] or "", "", ln["activity_code"] or "",
-            f["timekeeper_id"], ln["narrative"], f["law_firm_id"], f"{ln['rate_cents'] / 100:.2f}",
-            f["timekeeper_name"], f["timekeeper_class"], ln["client_matter_id"] or "",
+            ln["tk_id"], ln["narrative"], f["law_firm_id"], f"{ln['rate_cents'] / 100:.2f}",
+            ln["tk_name"], ln["tk_class"], ln["client_matter_id"] or "",
         ]
         out.append("|".join(_ledes_clean(v) for v in row) + "[]")
     return "\r\n".join(out) + "\r\n"
 
 
-def entries_csv(rows: list[dict]) -> str:
+def entries_csv(rows: list[dict]) -> str:  # legacy simple CSV (UI "Export CSV")
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["date", "client", "matter", "hours", "rate", "amount", "narrative", "task_code",

@@ -136,10 +136,23 @@ def checklist() -> list[dict]:
     def add(key, ok, title, detail, level="warn"):
         out.append({"key": key, "ok": bool(ok), "level": "ok" if ok else level, "title": title, "detail": detail})
 
-    pw = e("APP_PASSWORD", "")
-    add("password", pw and pw.lower() not in WEAK_PASSWORDS and len(pw) >= 12, "Strong login password",
-        "APP_PASSWORD is set, at least 12 characters and not a default." if pw else "No password: anyone who can reach the app can read client email.",
+    from . import accounts
+    users = db.query("SELECT * FROM users WHERE active=1")
+    no_pw = [u for u in users if not u["password_hash"]]
+    add("accounts", users and not no_pw, "Individual sign-in for everyone",
+        f"{len(users)} active account(s), each with its own password." if not no_pw else
+        "Some accounts have no password (test mode). Anyone who can reach the app can read client email.", "critical")
+    admins_no_mfa = [u["email"] for u in users if u["role"] == "admin" and not u["mfa_enabled"]]
+    add("admin_mfa", not admins_no_mfa, "Administrators use two-factor authentication",
+        "All administrators have two-factor on." if not admins_no_mfa else f"Without two-factor: {', '.join(admins_no_mfa)}.",
         "critical")
+    nomfa = [u for u in users if not u["mfa_enabled"]]
+    add("require_mfa", accounts.mfa_required(), "Two-factor required for everyone",
+        "Everyone must use an authenticator app." if accounts.mfa_required() else
+        f"Optional today; {len(nomfa)} of {len(users)} account(s) without it. Turn on 'Require two-factor' in Users.")
+    add("bootstrap_pw", not e("APP_PASSWORD"), "Setup password removed from configuration",
+        "APP_PASSWORD is only used to create the first administrator. Remove it from .env now that accounts exist."
+        if e("APP_PASSWORD") else "Not present.", "info")
     add("secret_key", e("SECRET_KEY") and e("SECRET_KEY") != "generate-with-openssl-rand-hex-32", "Persistent session key",
         "SECRET_KEY keeps sessions valid across restarts and must be secret.")
     add("https", e("COOKIE_SECURE", "1") == "1", "HTTPS-only cookies",

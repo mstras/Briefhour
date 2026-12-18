@@ -133,6 +133,7 @@ dialog#aiDlg { width: min(620px, 94vw); }
 
 /* settings */
 .settings { max-width: 860px; }
+#usersCard { width: min(1360px, calc(100vw - 48px)); }
 .settings h2 { font-size: 15px; margin: 0 0 8px; }
 .settings dl { display: grid; grid-template-columns: 180px 1fr; gap: 4px 12px; margin: 0 0 8px; font-size: 13px; }
 .settings dt { color: var(--muted); }
@@ -166,3 +167,17 @@ dialog#aiDlg { width: min(620px, 94vw); }
 button.small, .button.small { font-size: 12px; padding: 3px 8px; }
 .client-card h3 .row { gap: 6px; }
 .client-card h3 .linkbtn { font-size: 12px; font-weight: 600; }
+
+/* accounts */
+.user-chip { font-size: 12.5px; padding: 4px 10px; }
+.overlay .card input { width: 100%; }
+.mfa-setup img { width: 180px; height: 180px; display: block; margin: 8px auto; background: #fff; padding: 6px; border-radius: 8px; }
+.codes { font: 13px ui-monospace, monospace; columns: 2; background: var(--bg); padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
+.users-table select, .users-table input { font-size: 12.5px; padding: 3px 5px; }
+.users-table td { vertical-align: middle; }
+.pill { white-space: nowrap; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.pill.ok { color: var(--ok); border-color: var(--ok); } .pill.warn { color: var(--warn); border-color: var(--warn); }
+.form-grid { display: grid; grid-template-columns: 150px 1fr; gap: 6px 10px; align-items: center; max-width: 560px; font-size: 13px; }
+.form-grid label { color: var(--muted); }
+.users-table select[data-f=timekeeper_class] { width: 72px; }
+.users-table select[data-f=role] { width: 130px; }

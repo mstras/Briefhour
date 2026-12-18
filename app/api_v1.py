@@ -30,7 +30,7 @@ def hash_token(tok: str) -> str:
     return hashlib.sha256(tok.encode()).hexdigest()
 
 
-def create_token(name: str, scopes: list[str], expires_days: int | None = 365) -> dict:
+def create_token(name: str, scopes: list[str], expires_days: int | None = 365, user_id: int | None = None) -> dict:
     bad = set(scopes) - SCOPES
     if bad or not scopes:
         raise ValueError(f"scopes must be a non-empty subset of {sorted(SCOPES)}")
@@ -39,14 +39,15 @@ def create_token(name: str, scopes: list[str], expires_days: int | None = 365) -
     tok = "p1_" + secrets.token_urlsafe(32)
     exp = ((dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=expires_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
            if expires_days else None)
-    tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes,expires_at) VALUES(?,?,?,?,?)",
-                     (name.strip() or "token", tok[:10], hash_token(tok), " ".join(sorted(set(scopes))), exp))
+    tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes,expires_at,user_id) VALUES(?,?,?,?,?,?)",
+                     (name.strip() or "token", tok[:10], hash_token(tok), " ".join(sorted(set(scopes))), exp, user_id))
     return {"id": tid, "token": tok, "prefix": tok[:10], "scopes": sorted(set(scopes)), "expires_at": exp}
 
 
 class Caller:
     def __init__(self, row):
         self.id, self.name, self.scopes = row["id"], row["name"], set(row["scopes"].split())
+        self.user_id = row["user_id"]  # the admin who created it: default timekeeper, and whose mailbox "emails" reads
 
     def need(self, scope: str):
         if scope not in self.scopes:
@@ -56,7 +57,8 @@ class Caller:
 def caller(authorization: str = Header(None, description="Bearer p1_…")) -> Caller:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "missing bearer token")
-    row = db.query("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL "
+    row = db.query("SELECT t.* FROM api_tokens t LEFT JOIN users u ON u.id=t.user_id WHERE token_hash=? AND revoked_at IS NULL "
+                   "AND (t.user_id IS NULL OR u.active=1) "
                    "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
                    (hash_token(authorization[7:].strip()),), one=True)
     if not row:
@@ -93,6 +95,11 @@ async def _nf(request, ex):
 @api.exception_handler(services.Conflict)
 async def _cf(request, ex):
     return JSONResponse({"error": {"code": "conflict", "message": str(ex)}}, 409)
+
+
+@api.exception_handler(services.Forbidden)
+async def _fb(request, ex):
+    return JSONResponse({"error": {"code": "forbidden", "message": str(ex)}}, 403)
 
 
 @api.exception_handler(services.Invalid)
@@ -169,7 +176,8 @@ def meta(c: Caller = Depends(caller)):
     return {"api": "pointone", "version": 1, "app_version": export.VERSION, "token": {"name": c.name, "scopes": sorted(c.scopes)},
             "server_time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "currency": services.currency(),
-            "resources": ["/clients", "/matters", "/time-entries", "/invoices", "/emails", "/changes", "/deleted", "/export"]}
+            "resources": ["/clients", "/matters", "/timekeepers", "/time-entries", "/invoices", "/emails", "/changes",
+                          "/deleted", "/export"]}
 
 
 # ---------------------------------------------------------------- clients
@@ -252,6 +260,8 @@ def patch_matter(mid: int, body: MatterIn, c: Caller = Depends(writer)):
 # ---------------------------------------------------------------- time entries
 
 class EntryIn(BaseModel):
+    user_id: int | None = Field(None, description="Timekeeper (see /timekeepers); defaults to the token's owner")
+    user_uid: str | None = None
     client_id: int | None = None
     client_uid: str | None = None
     matter_id: int | None = None
@@ -268,12 +278,12 @@ class EntryIn(BaseModel):
 
 
 @api.get("/time-entries", summary="List time entries")
-def list_entries(client_id: int | None = None, matter_id: int | None = None, start: str | None = None,
+def list_entries(client_id: int | None = None, matter_id: int | None = None, user_id: int | None = None, start: str | None = None,
                  end: str | None = None, billed: bool | None = None, invoice_id: int | None = None,
                  updated_since: str | None = None, cursor: str | None = None, limit: int = Limit,
                  c: Caller = Depends(reader)):
     w, a = [], []
-    for col, v in (("t.client_id", client_id), ("t.matter_id", matter_id), ("t.invoice_id", invoice_id)):
+    for col, v in (("t.client_id", client_id), ("t.matter_id", matter_id), ("t.invoice_id", invoice_id), ("t.user_id", user_id)):
         if v:
             w.append(f"{col}=?"); a.append(v)
     if start:
@@ -292,8 +302,9 @@ def get_entry(tid: int, c: Caller = Depends(reader)):
 
 @api.post("/time-entries", status_code=201, summary="Create a time entry (e.g. from a phone system or calendar)")
 def post_entry(body: EntryIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
-    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201,
-                                                      services.create_entry(body.model_dump(exclude_none=True)))
+    d = body.model_dump(exclude_none=True)
+    d["_default_user_id"] = c.user_id
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201, services.create_entry(d))
 
 
 @api.patch("/time-entries/{tid}", summary="Update an unbilled entry")
@@ -357,12 +368,20 @@ def delete_invoice(iid: int, reason: str | None = None, c: Caller = Depends(writ
 
 # ---------------------------------------------------------------- emails (metadata)
 
-@api.get("/emails", summary="Email metadata (requires the 'emails' scope)")
+@api.get("/timekeepers", summary="People who record time (ids for time-entry user_id)")
+def list_timekeepers(c: Caller = Depends(reader)):
+    return {"data": [{"id": u["id"], "uid": u["uid"], "name": u["name"], "email": u["email"], "role": u["role"],
+                      "timekeeper_id": u["timekeeper_id"], "classification": u["timekeeper_class"],
+                      "rate_cents": u["rate_cents"], "active": bool(u["active"]), "updated_at": u["updated_at"]}
+                     for u in db.query("SELECT * FROM users ORDER BY name COLLATE NOCASE")]}
+
+
+@api.get("/emails", summary="Email metadata from the token owner's own mailbox (requires the 'emails' scope)")
 def list_emails(status: str | None = Query(None, pattern="^(new|logged|ignored)$"), client_id: int | None = None,
                 folder: str | None = None, after_id: int = 0, include_body: bool = False, limit: int = Limit,
                 c: Caller = Depends(caller)):
     c.need("emails")
-    w, a = ["e.id > ?"], [after_id]
+    w, a = ["e.id > ?", "e.user_id = ?"], [after_id, c.user_id or -1]
     if status:
         w.append("e.status=?"); a.append(status)
     if client_id:

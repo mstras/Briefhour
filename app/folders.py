@@ -219,19 +219,19 @@ def resolve(client_name: str, matter_name: str | None) -> tuple[int | None, int 
 
 # ---------- sync decision ----------
 
-def explicit_folders() -> list[str] | None:
-    v = os.environ.get("IMAP_FOLDERS", "auto").strip()
+def explicit_folders(mode: str | None = None) -> list[str] | None:
+    v = (mode if mode is not None else os.environ.get("IMAP_FOLDERS", "auto")).strip()
     if not v or v.lower() == "auto":
         return None
     return [f.strip().lower() for f in v.split(",") if f.strip()]
 
 
-def should_sync(f: dict) -> bool:
+def should_sync(f: dict, folders_mode: str | None = None) -> bool:
     if not f["selectable"]:
         return False
     if f["sync"] is not None:
         return bool(f["sync"])
-    explicit = explicit_folders()
+    explicit = explicit_folders(folders_mode)
     if explicit is not None:
         return f["path"].lower() in explicit or f["raw_name"].lower() in explicit
     if f["special"] in ("inbox", "sent"):
@@ -241,13 +241,13 @@ def should_sync(f: dict) -> bool:
     return bool(f["client_id"])  # client/matter folders (by pattern or manual mapping)
 
 
-def refresh(listing: list[dict]) -> list[dict]:
-    """Upsert the server's folder list and (re)apply placeholder mapping. Returns all known folders."""
+def refresh(listing: list[dict], user_id: int) -> list[dict]:
+    """Upsert one user's folder list and (re)apply placeholder mapping. Returns all of that user's folders."""
     pats = compile_patterns()
     now = dt.datetime.now().isoformat(timespec="seconds")
     for f in listing:
         special = classify(f["path"], f["flags"])
-        existing = db.query("SELECT * FROM folders WHERE raw_name=?", (f["raw_name"],), one=True)
+        existing = db.query("SELECT * FROM folders WHERE user_id=? AND raw_name=?", (user_id, f["raw_name"]), one=True)
         cid = mid = None
         src = existing["map_source"] if existing else None
         if src == "manual":
@@ -265,27 +265,27 @@ def refresh(listing: list[dict]) -> list[dict]:
                        (f["path"], f["delimiter"], " ".join(f["flags"]), special, int(f["selectable"]), cid, mid, src,
                         now, existing["id"]))
         else:
-            db.execute("INSERT INTO folders(raw_name,path,delimiter,flags,special,selectable,client_id,matter_id,map_source,last_seen) "
-                       "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (f["raw_name"], f["path"], f["delimiter"], " ".join(f["flags"]), special, int(f["selectable"]),
+            db.execute("INSERT INTO folders(user_id,raw_name,path,delimiter,flags,special,selectable,client_id,matter_id,"
+                       "map_source,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (user_id, f["raw_name"], f["path"], f["delimiter"], " ".join(f["flags"]), special, int(f["selectable"]),
                         cid, mid, src, now))
-    return db.query("SELECT * FROM folders ORDER BY path COLLATE NOCASE")
+    return db.query("SELECT * FROM folders WHERE user_id=? ORDER BY path COLLATE NOCASE", (user_id,))
 
 
-def mapping_for(path: str) -> tuple[int | None, int | None]:
-    f = db.query("SELECT client_id, matter_id FROM folders WHERE path=?", (path,), one=True)
+def mapping_for(path: str, user_id: int) -> tuple[int | None, int | None]:
+    f = db.query("SELECT client_id, matter_id FROM folders WHERE user_id=? AND path=?", (user_id, path), one=True)
     return (f["client_id"], f["matter_id"]) if f else (None, None)
 
 
-def apply_mapping_to_emails(folder_path: str) -> int:
+def apply_mapping_to_emails(folder_path: str, user_id: int) -> int:
     """After a folder's mapping changes, re-tag its not-yet-billed emails."""
-    cid, mid = mapping_for(folder_path)
+    cid, mid = mapping_for(folder_path, user_id)
     if not cid:
         return 0
     conn = db.connect()
     try:
-        cur = conn.execute("UPDATE emails SET client_id=?, matter_id=? WHERE folder=? AND status='new'",
-                           (cid, mid, folder_path))
+        cur = conn.execute("UPDATE emails SET client_id=?, matter_id=? WHERE user_id=? AND folder=? AND status='new'",
+                           (cid, mid, user_id, folder_path))
         conn.commit()
         return cur.rowcount
     finally:
