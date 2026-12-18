@@ -163,7 +163,7 @@ def login(body: Login, request: Request):
         raise HTTPException(429, f"Too many attempts. Try again in {wait // 60 + 1} minutes.")
     email = body.email.strip().lower()
     if not email and db.query("SELECT COUNT(*) n FROM users", one=True)["n"] == 1:
-        email = db.query("SELECT email FROM users", one=True)["email"]  # single-user installs upgraded from 0.4
+        email = db.query("SELECT email FROM users", one=True)["email"]  # single-user installs upgraded from 0.1
     u, err = accounts.authenticate(email, body.password)
     if err:
         security.record_fail(ip)

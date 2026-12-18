@@ -42,7 +42,7 @@ Each person at the firm signs in with their own email and password, sees only th
   - An administrator can **require two-factor for everyone**. Anyone without it is then sent straight to setup.
 - **Administration:** add users (each gets a temporary password they must change at first sign-in), change roles, set timekeeper IDs and rates, reset passwords or two-factor, unlock accounts, sign a user out everywhere, or deactivate them (their time and invoices are kept). The last active administrator can't be removed.
 - **Accountability:** the audit trail records the person behind every action (`user:bob@firm.com`), including access attempts that were refused.
-- **Upgrading from 0.4:** the existing password becomes the first administrator's (email from `ADMIN_EMAIL`, or `IMAP_USER`). Their mailbox settings, email, time and API tokens carry over.
+- **Upgrading from 0.1.0:** the existing password becomes the first administrator's (email from `ADMIN_EMAIL`, or `IMAP_USER`). Their mailbox settings, email, time and API tokens carry over.
 
 <table><tr>
 <td width="50%"><img src="docs/screenshots/mfa-setup.png" alt="Setting up two-factor"><br><sub><b>My account</b> — two-factor setup, password, sign-out</sub></td>

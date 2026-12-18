@@ -257,7 +257,7 @@ def _table_sql(name: str) -> str:
 
 
 def _rebuild_for_accounts(conn) -> None:
-    """0.4 → 0.5: emails, folders and imap_state become per user / per mailbox. SQLite can't change UNIQUE
+    """0.1 → 0.2: emails, folders and imap_state become per user / per mailbox. SQLite can't change UNIQUE
     constraints in place, so rebuild those tables and copy rows across (ownership is assigned at bootstrap)."""
     for table, marker in (("emails", "user_id"), ("folders", "user_id"), ("imap_state", "mailbox_id")):
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]

@@ -190,9 +190,9 @@ with client() as admin:
     assert audit.verify()["ok"]
     print("12 audit trail names the person behind every action ✓")
 
-# 13. upgrade from 0.4.0 (single password) keeps data and login
+# 13. upgrade from the 0.1.0 release (single password, no encryption, one mailbox) keeps data and login
 old = tempfile.mkdtemp()
-subprocess.run(f"git -C {ROOT} archive 77c0c0c | tar -x -C {old}", shell=True, check=True)
+subprocess.run(f"git -C {ROOT} archive v0.1.0 | tar -x -C {old}", shell=True, check=True)
 odb = tempfile.mktemp(suffix=".db")
 script = f"""
 import sys, os
@@ -204,7 +204,7 @@ from app.main import app
 from app import imap_sync, db
 with TestClient(app) as c:
     raw = b"From: a@client.com\\nTo: solo@firm.com\\nSubject: Old mail\\nDate: Tue, 15 Dec 2026 10:00:00 -0500\\nMessage-ID: <old1@c>\\n\\nold body\\n"
-    imap_sync.store(imap_sync.parse_message(raw, "INBOX", 1, "solo@firm.com", "inbox"))
+    imap_sync.store(imap_sync.parse_message(raw, "INBOX", 1, "solo@firm.com"))
     c.post("/api/login", json={{"password": "old single passphrase"}})
     cid = c.post("/api/clients", json={{"name": "OldCo"}}).json()["id"]
     eid = db.query("SELECT id FROM emails", one=True)["id"]
@@ -237,5 +237,5 @@ print("upgrade ok")
 """
 r = subprocess.run([sys.executable, "-I", "-c", up], capture_output=True, text=True, env=env)
 assert "upgrade ok" in r.stdout, (r.stdout[-500:], r.stderr[-2500:])
-print("13 upgrade from 0.4.0 keeps mail, time, mailbox settings and the old password ✓")
+print("13 upgrade from 0.1.0 keeps mail, time, mailbox settings and the old password ✓")
 print("ALL OK")
