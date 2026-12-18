@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 — 2026-12-18
+
+### Fixed
+- Phones: the signed-in user's name in the header no longer pushes tabs off-screen. It now shows as an initials
+  badge (tap it for My account), and the tabs scroll sideways if they still don't fit.
+
+### Docs
+- README screenshots retaken from 0.2.0: timekeepers on time entries and invoices, sign-in, a paralegal's view,
+  the security checklist, the AI data policy and folder mapping.
+
 ## 0.2.0 — 2026-12-18
 
 Firm-ready release: individual accounts, Outlook and Microsoft 365 support, client folders, data export and integrations,
