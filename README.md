@@ -2,6 +2,24 @@
 
 Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter, and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file.
 
+![Inbox: an email tagged to a client and matter, with time and a dictated narrative ready to save](docs/screenshots/inbox.png)
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/time.png" alt="Unbilled time entries with totals"><br><sub><b>Time</b> — unbilled entries, edit, manual entries, CSV export</sub></td>
+<td width="50%"><img src="docs/screenshots/clients.png" alt="Clients with matters, rates and email rules"><br><sub><b>Clients</b> — matters, rate overrides and email-matching rules</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter"><br><sub><b>Invoice</b> — grouped by matter; print to PDF or export LEDES</sub></td>
+<td width="50%">
+<img src="docs/screenshots/phone-inbox.png" width="48%" alt="Phone inbox">
+<img src="docs/screenshots/phone-log.png" width="48%" alt="Phone time entry"><br><sub><b>Phone</b> — log time and dictate on the go</sub>
+</td>
+</tr>
+</table>
+
+<sub>Screenshots use fictional sample data.</sub>
+
 ## Workflow
 
 1. **Inbox → To bill** lists new inbound and sent mail, already tagged by client when a rule matches.
