@@ -472,9 +472,123 @@ async function loadSettings() {
       ...(a.disabled_reason ? [["Status", `<span class="warn-text">${esc(a.disabled_reason)}</span>`]] : [])])}
       <button class="ghost" onclick="$('#aiDlg').showModal()">Read the AI data policy</button>
     </div>`;
+  $("#settingsBody").insertAdjacentHTML("beforeend", `
+    <div class="card" id="expCard"><h2>Export</h2>
+      <div class="inline-form">
+        <select id="xFormat">
+          <option value="xlsx">Excel workbook (all data)</option><option value="zip">ZIP bundle (JSON + CSV + LEDES + invoices)</option>
+          <option value="json">JSON (all data)</option><option value="csv">CSV (one table)</option>
+          <option value="ledes">LEDES 1998B (all invoices)</option><option value="preset">Custom columns (preset)</option>
+        </select>
+        <select id="xEntity" class="hidden"></select><select id="xPreset" class="hidden"></select>
+        <select id="xClient"></select>
+        <select id="xBilled"><option value="">Billed + unbilled</option><option value="unbilled">Unbilled only</option><option value="billed">Billed only</option></select>
+        <input type="date" id="xStart"> <span class="muted">to</span> <input type="date" id="xEnd">
+        <button id="xGo">Download</button>
+      </div>
+      <details class="small" style="margin-top:10px"><summary class="muted">Custom column presets</summary>
+        <p class="muted">Match the columns another system expects. Each preset: <code>entity</code> (${"time_entries, invoice_lines, invoices, clients, matters"}),
+        <code>columns</code> as <code>[field, header]</code> pairs (nested fields use dots, e.g. <code>timekeeper.name</code>), optional
+        <code>date_format</code> (strftime), <code>time</code> (hours, minutes or hh:mm) and <code>delimiter</code>.</p>
+        <textarea id="xPresets" rows="9" spellcheck="false" style="font:12px ui-monospace,monospace"></textarea>
+        <div class="actions"><button class="ghost" id="xPresetSave">Save presets</button></div>
+      </details>
+    </div>
+    <div class="card"><h2>API tokens</h2>
+      <p class="small muted">For other systems (accounting, practice management, BI). REST API at <code>/api/v1</code> —
+        <a href="/api/v1/docs" target="_blank" rel="noopener">interactive docs</a>. Tokens are shown once and stored hashed.</p>
+      <div id="tokList"></div>
+      <div class="inline-form" style="margin-top:8px">
+        <input id="tokName" placeholder="Name (e.g. QuickBooks sync)">
+        <label class="check"><input type="checkbox" value="read" checked> read</label>
+        <label class="check"><input type="checkbox" value="write"> write</label>
+        <label class="check"><input type="checkbox" value="emails"> emails</label>
+        <button class="ghost" id="tokAdd">Create token</button>
+      </div>
+      <div id="tokNew"></div>
+    </div>
+    <div class="card"><h2>Webhooks</h2>
+      <p class="small muted">PointOne POSTs signed JSON when time, invoices, clients or matters change, retrying for up to a day.
+        Verify <code>X-PointOne-Signature</code> (HMAC-SHA256 of <code>timestamp.body</code>).</p>
+      <div id="hookList"></div>
+      <div class="inline-form" style="margin-top:8px">
+        <input id="hookUrl" placeholder="https://example.com/pointone-hook" style="flex:1;min-width:240px">
+        <select id="hookEvents"><option value="*">All events</option><option value="time_entry.created time_entry.updated time_entry.deleted">Time entries</option>
+          <option value="invoice.created invoice.voided">Invoices</option><option value="client.created client.updated matter.created matter.updated">Clients &amp; matters</option></select>
+        <button class="ghost" id="hookAdd">Add webhook</button>
+      </div>
+      <div id="hookNew"></div>
+    </div>`);
+  initIntegrations();
   $("#msConn")?.addEventListener("click", msConnect);
   $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect the Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); loadSettings(); } });
 }
+async function initIntegrations() {
+  // export
+  const xc = $("#xClient"); xc.innerHTML = `<option value="">All clients</option>` + clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  const pr = await api("/api/export/presets");
+  $("#xEntity").innerHTML = pr.entities.map((e) => `<option>${e}</option>`).join("");
+  $("#xPreset").innerHTML = pr.presets.map((p) => `<option value="${esc(p.key)}">${esc(p.name)}${p.builtin ? "" : " (custom)"}</option>`).join("");
+  $("#xPresets").value = JSON.stringify(Object.keys(pr.custom).length ? pr.custom : { "my-preset": pr.example }, null, 2);
+  const sync = () => { $("#xEntity").classList.toggle("hidden", $("#xFormat").value !== "csv"); $("#xPreset").classList.toggle("hidden", $("#xFormat").value !== "preset"); };
+  $("#xFormat").onchange = sync; sync();
+  $("#xGo").onclick = () => {
+    const q = new URLSearchParams({ format: $("#xFormat").value, entity: $("#xEntity").value, preset: $("#xPreset").value });
+    for (const [k, id] of [["client_id", "#xClient"], ["billed", "#xBilled"], ["start", "#xStart"], ["end", "#xEnd"]]) if ($(id).value) q.set(k, $(id).value);
+    window.location = "/api/export?" + q;
+  };
+  $("#xPresetSave").onclick = async () => {
+    let custom; try { custom = JSON.parse($("#xPresets").value || "{}"); } catch (e) { return toast("Not valid JSON: " + e.message, 5000); }
+    try { await api("/api/export/presets", { method: "PUT", body: { custom } }); toast("Presets saved"); initIntegrations(); } catch (err) { toast(err.message, 6000); }
+  };
+  // tokens
+  const toks = await api("/api/tokens");
+  $("#tokList").innerHTML = toks.length ? `<table class="grid small"><tr><th>Name</th><th>Token</th><th>Scopes</th><th>Last used</th><th></th></tr>${toks.map((t) => `<tr class="${t.revoked_at ? "muted" : ""}">
+    <td>${esc(t.name)}</td><td><code>${esc(t.prefix)}…</code></td><td>${esc(t.scopes)}</td><td>${esc(t.revoked_at ? "revoked" : t.last_used_at || "never")}</td>
+    <td class="num">${t.revoked_at ? "" : `<button class="linkbtn" data-revoke="${t.id}">Revoke</button>`}</td></tr>`).join("")}</table>` : `<div class="small muted">No tokens yet.</div>`;
+  $("#tokList").onclick = async (ev) => { const id = ev.target.dataset.revoke; if (id && confirm("Revoke this token? Systems using it will stop working.")) { await api("/api/tokens/" + id, { method: "DELETE" }); initIntegrations(); } };
+  $("#tokAdd").onclick = async () => {
+    const scopes = $$("#tokAdd").length && [...$("#tokAdd").parentElement.querySelectorAll("input[type=checkbox]:checked")].map((c) => c.value);
+    try {
+      const r = await api("/api/tokens", { method: "POST", body: { name: $("#tokName").value || "token", scopes } });
+      $("#tokNew").innerHTML = `<div class="ai-note">Copy this token now — it won't be shown again:<div class="row" style="margin-top:6px"><code id="tokVal" style="word-break:break-all">${esc(r.token)}</code><button class="ghost" id="tokCopy">Copy</button></div></div>`;
+      $("#tokCopy").onclick = () => navigator.clipboard?.writeText(r.token).then(() => toast("Copied"));
+      $("#tokName").value = ""; const keep = $("#tokNew").innerHTML; await initIntegrations(); $("#tokNew").innerHTML = keep;
+      $("#tokCopy").onclick = () => navigator.clipboard?.writeText(r.token).then(() => toast("Copied"));
+    } catch (err) { toast(err.message, 5000); }
+  };
+  // webhooks
+  const wh = await api("/api/webhooks");
+  $("#hookList").innerHTML = wh.webhooks.length ? wh.webhooks.map((h) => `<div class="ri hook" data-id="${h.id}">
+      <div class="row"><b style="word-break:break-all">${esc(h.url)}</b> ${h.active ? "" : '<span class="muted small">(paused)</span>'}</div>
+      <div class="small muted">${esc(h.events === "*" ? "all events" : h.events)} · ✓ ${h.ok} · pending ${h.pending} · failed ${h.failed}</div>
+      <div class="row" style="margin-top:4px"><button class="ghost" data-act="test">Send test</button><button class="ghost" data-act="log">Deliveries</button>
+        <button class="ghost" data-act="toggle">${h.active ? "Pause" : "Resume"}</button><button class="linkbtn" data-act="del">Delete</button></div>
+      <div class="hooklog"></div></div>`).join("") : `<div class="small muted">No webhooks yet.</div>`;
+  $("#hookList").onclick = async (ev) => {
+    const act = ev.target.dataset.act, box = ev.target.closest(".hook"); if (!act || !box) return;
+    const id = +box.dataset.id, h = wh.webhooks.find((x) => x.id === id);
+    if (act === "test") { const r = await api(`/api/webhooks/${id}/test`, { method: "POST" }); toast(r.status === "delivered" ? `Delivered (${r.last_code})` : `Failed: ${r.last_error || r.last_code} — will retry`, 5000); initIntegrations(); }
+    if (act === "toggle") { await api(`/api/webhooks/${id}`, { method: "PUT", body: { url: h.url, events: h.events.split(" "), active: !h.active } }); initIntegrations(); }
+    if (act === "del" && confirm("Delete this webhook?")) { await api(`/api/webhooks/${id}`, { method: "DELETE" }); initIntegrations(); }
+    if (act === "log") {
+      const rows = await api(`/api/webhooks/${id}/deliveries`);
+      $(".hooklog", box).innerHTML = rows.length ? `<table class="grid small" style="margin-top:6px">${rows.map((d) => `<tr><td>${esc(d.created_at)}</td><td>${esc(d.event)}</td>
+        <td class="${d.status === "delivered" ? "ok-text" : d.status === "failed" ? "warn-text" : ""}">${esc(d.status)}${d.last_code ? " " + d.last_code : ""}${d.last_error && d.status !== "delivered" ? " · " + esc(d.last_error) : ""}</td>
+        <td>${d.attempts}×</td><td class="num">${d.status !== "delivered" ? `<button class="ghost" data-retry="${d.id}">Retry</button>` : ""}</td></tr>`).join("")}</table>` : `<div class="small muted">No deliveries yet.</div>`;
+    }
+    if (ev.target.dataset.retry) { await api(`/api/webhooks/deliveries/${ev.target.dataset.retry}/retry`, { method: "POST" }); toast("Queued"); }
+  };
+  $("#hookList").addEventListener("click", async (ev) => { if (ev.target.dataset.retry) { await api(`/api/webhooks/deliveries/${ev.target.dataset.retry}/retry`, { method: "POST" }); toast("Queued for redelivery"); } });
+  $("#hookAdd").onclick = async () => {
+    try {
+      const r = await api("/api/webhooks", { method: "POST", body: { url: $("#hookUrl").value.trim(), events: $("#hookEvents").value.split(" ") } });
+      $("#hookUrl").value = ""; await initIntegrations();
+      $("#hookNew").innerHTML = `<div class="ai-note">Signing secret (shown once): <code style="word-break:break-all">${esc(r.secret)}</code></div>`;
+    } catch (err) { toast(err.message, 5000); }
+  };
+}
+
 async function msConnect() {
   try {
     const r = await api("/api/oauth/ms/start", { method: "POST" });

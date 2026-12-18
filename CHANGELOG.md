@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 — 2026-12-17
+
+### REST API v1 (`/api/v1`, interactive docs at `/api/v1/docs`)
+- Bearer tokens with scopes (`read`, `write`, `emails`); stored hashed, shown once, revocable, last-used tracking
+- Clients, matters, time entries (CRUD), invoices (create, void, lines, LEDES, HTML), email metadata
+- Stable UUIDs (`uid`) on every record; references accept id or uid
+- Incremental sync: `updated_since` + cursor paging on every list, `/changes` feed with deletions and `next_since`
+- Safe retries with `Idempotency-Key`; consistent error envelope
+- Time accepted as tenths, hours or minutes; money as integer cents and decimal strings
+
+### Exports (UI and API)
+- Excel workbook (typed numbers/dates, one sheet per table), ZIP bundle (JSON + CSV + LEDES + printable invoices),
+  JSON, CSV per table, combined LEDES 1998B
+- Custom-column presets (built-ins: simple timesheet, accounting lines, minutes) with your own headers, date and time formats
+- Spreadsheet formula-injection protection; UTF-8 BOM for Excel
+
+### Webhooks
+- Signed (HMAC-SHA256) events for time entries, invoices, clients and matters
+- Persistent queue with exponential backoff for ~a day, delivery log, manual retry, test ping, pause/resume
+
+### Internals
+- All writes from UI and API go through one service layer so webhooks and validation behave identically
+- `updated_at` and deletion tombstones maintained by database triggers
+
 ## 0.2.0 — 2026-12-17
 
 ### Outlook / Microsoft 365

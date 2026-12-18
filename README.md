@@ -1,6 +1,6 @@
 # PointOne
 
-Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
+Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file, and everything can flow to other systems through exports, a REST API and webhooks. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
 
 ![Inbox: folders on the left, an email filed under a client folder, with time and a narrative ready to save](docs/screenshots/inbox.png)
 
@@ -121,6 +121,85 @@ Safeguards:
 - **Suggested filing:** propose which client folder an Inbox email belongs in.
 - **Smart rules:** learn sender-to-client rules from the attorney's corrections, without sending data anywhere.
 
+## Moving data to other systems
+
+PointOne has three ways to get data out. They all use the same record shapes, so a field means the same thing wherever you see it.
+
+| | Best for | Where |
+|---|---|---|
+| **Exports** | One-off moves, month-end, backups, handing data to an accountant | Settings → Export, or `GET /api/v1/export` |
+| **REST API** | Scheduled syncs to accounting, practice-management or BI tools; pushing time in from other tools | `/api/v1`, with interactive docs at `/api/v1/docs` |
+| **Webhooks** | Real-time: tell another system the moment time is logged or an invoice is created | Settings → Webhooks |
+
+<img src="docs/screenshots/integrations.png" width="80%" alt="Settings: export, API tokens and webhooks">
+
+### Exports
+- **Excel workbook:** one sheet per table, with real numbers and dates, filters and frozen headers.
+- **ZIP bundle:** `pointone.json` (everything), one CSV per table, LEDES 1998B and printable HTML for every invoice, and a README. This is the "take all my data elsewhere" button.
+- **JSON / CSV per table / combined LEDES.**
+- **Custom-column presets:** match the exact columns, headers, date format, time unit (hours, minutes or hh:mm) and delimiter another system's importer expects. Three are built in (simple timesheet, accounting lines, minutes); add your own in Settings.
+- **Filters** for every export: client, date range, billed or unbilled.
+- **Safe to open in a spreadsheet:** text that would run as a formula (`=…`, `+…`, `@…`) is neutralized, and CSVs carry a UTF-8 BOM so Excel shows accents correctly.
+
+### REST API
+
+```bash
+TOKEN=p1_…   # Settings → API tokens (scopes: read, write, emails)
+
+# what changed since my last sync (including deletions)? store next_since for next time
+curl -H "Authorization: Bearer $TOKEN" "https://pointone.example.com/api/v1/changes?since=2026-12-01T00:00:00Z"
+
+# unbilled time for one client, 200 at a time
+curl -H "Authorization: Bearer $TOKEN" "https://pointone.example.com/api/v1/time-entries?client_id=3&billed=false&limit=200"
+
+# log a phone call from another system (safe to retry with the same key)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -H "Content-Type: application/json" \
+  -d '{"client_uid":"…","matter_uid":"…","minutes":17,"narrative":"Telephone conference with client re: lease renewal."}' \
+  https://pointone.example.com/api/v1/time-entries
+```
+
+| Endpoint | |
+|---|---|
+| `GET /` | API version, server time, your token's scopes |
+| `GET/POST /clients`, `GET/PATCH /clients/{id}` | |
+| `GET/POST /matters`, `GET/PATCH /matters/{id}` | |
+| `GET/POST /time-entries`, `GET/PATCH/DELETE /time-entries/{id}` | Billed entries are read-only |
+| `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST invoices unbilled time for a period; DELETE voids |
+| `GET /invoices/{id}/ledes`, `/invoices/{id}/html` | |
+| `GET /emails` | Metadata; `include_body=true` needs the `emails` scope |
+| `GET /changes?since=` | Everything changed since a point in time, plus deletions and `next_since` |
+| `GET /deleted?since=` | Deletion tombstones |
+| `GET /export?format=json\|csv\|xlsx\|zip\|ledes\|preset` | Same as the UI exports |
+
+Conventions:
+- **Stable IDs:** every record has an integer `id` and a **UUID `uid`**. References accept either, so use `uid` to match records across systems.
+- **Money:** `*_cents` integers plus decimal strings (`"127.50"`). **Time:** `tenths`, `hours` (`"0.3"`) and `minutes`. Writes accept any of the three; minutes round up to the next tenth.
+- **Sync:** every list takes `updated_since` and returns a `next_cursor`. Timestamps are UTC ISO 8601.
+- **Errors:** `{"error": {"code": "not_found|invalid|conflict|forbidden|unauthorized", "message": "…"}}`
+- **Security:** tokens are shown once and stored only as a SHA-256 hash; they can be revoked at any time. Email content needs its own `emails` scope.
+
+### Webhooks
+
+Events: `time_entry.created|updated|deleted`, `invoice.created|voided`, `client.created|updated`, `matter.created|updated`.
+
+```json
+{"id": "evt_…", "type": "time_entry.created", "created_at": "2026-12-17T21:04:11.120Z", "data": { …same shape as the API… }}
+```
+
+Every request carries `X-PointOne-Signature: t=<unix>,v1=<hex>`, where `v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. To verify a request:
+
+```python
+import hmac, hashlib, time
+def verify(secret, header, body: bytes, tolerance=300):
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    if abs(time.time() - int(parts["t"])) > tolerance:
+        return False
+    mac = hmac.new(secret.encode(), parts["t"].encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(mac, parts["v1"])
+```
+
+A failed delivery is retried with backoff (30 seconds, then 1, 2, 4… minutes, capped at 6 hours, up to 8 attempts). 4xx responses other than 408, 409, 425 and 429 are not retried. Each event has a unique `id`, so receivers can ignore duplicates.
+
 ## Deploy
 
 ```bash
@@ -152,6 +231,10 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 | `time_entries` | client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
 | `invoices` | number `YYYY-NNNN`, client, optional matter, period, total. Voiding returns its entries to unbilled. |
 | `ai_log` | time, feature, provider, model, characters sent, success. No content. |
+| `deleted_records` | tombstones for API sync |
+| `api_tokens`, `webhooks`, `webhook_deliveries` | integration settings and delivery log |
+
+`clients`, `matters`, `time_entries`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
 
 The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`. It is stored on each entry, so a later rate change doesn't alter time already logged. Entries on an invoice are locked until that invoice is voided.
 
@@ -166,5 +249,5 @@ Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`
 ## Roadmap
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
 - Multiple timekeepers (attorney + paralegal) with per-person rates
-- Push entries to Clio / QuickBooks instead of invoicing here
+- Ready-made connectors for QuickBooks / Clio on top of the API
 - The AI ideas listed above

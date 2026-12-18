@@ -3,6 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY VERSION ./
 COPY app ./app
 RUN useradd -u 1000 -m app && mkdir -p /data && chown app /data
 USER app

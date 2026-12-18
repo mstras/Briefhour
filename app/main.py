@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import hmac
 import logging
 import math
@@ -14,7 +15,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, billing, db, dictation, folders, imap_sync, matching, ms_oauth
+from . import ai, api_v1, billing, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
@@ -26,16 +27,19 @@ async def lifespan(app):
     db.init()
     if os.environ.get("DISABLE_POLLER") != "1":
         imap_sync.start_background()
+    if os.environ.get("DISABLE_WEBHOOK_WORKER") != "1":
+        webhooks.start_worker()
     yield
 
 
-app = FastAPI(title="PointOne", lifespan=lifespan)
+# The UI's internal API is not a public contract; integrations use /api/v1 (token auth, documented, versioned).
+app = FastAPI(title="PointOne", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     p = request.url.path
-    protected = p.startswith("/api/") or p.startswith("/invoices/")
+    protected = (p.startswith("/api/") and not p.startswith("/api/v1")) or p.startswith("/invoices/")
     if APP_PASSWORD and protected and p not in ("/api/login", "/api/health"):
         if not request.session.get("auth"):
             return JSONResponse({"detail": "login required"}, status_code=401)
@@ -209,17 +213,25 @@ def list_clients():
     return clients
 
 
+def _svc(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except services.NotFound as ex:
+        raise HTTPException(404, str(ex))
+    except services.Conflict as ex:
+        raise HTTPException(409, str(ex))
+    except services.Invalid as ex:
+        raise HTTPException(400, str(ex))
+
+
 @app.post("/api/clients")
 def create_client(c: ClientIn):
-    cid = db.execute("INSERT INTO clients(name,code,rate_cents,billing_email,address,active) VALUES(?,?,?,?,?,?)",
-                     (c.name.strip(), c.code, _cents(c.rate), c.billing_email, c.address, int(c.active)))
-    return {"id": cid}
+    return {"id": _svc(services.create_client, c.model_dump())["id"]}
 
 
 @app.put("/api/clients/{cid}")
 def update_client(cid: int, c: ClientIn):
-    db.execute("UPDATE clients SET name=?,code=?,rate_cents=?,billing_email=?,address=?,active=? WHERE id=?",
-               (c.name.strip(), c.code, _cents(c.rate), c.billing_email, c.address, int(c.active), cid))
+    _svc(services.update_client, cid, {**c.model_dump(), "rate_cents": _cents(c.rate)})
     return {"ok": True}
 
 
@@ -234,15 +246,12 @@ class MatterIn(BaseModel):
 
 @app.post("/api/matters")
 def create_matter(m: MatterIn):
-    mid = db.execute("INSERT INTO matters(client_id,name,number,client_matter_id,rate_cents,active) VALUES(?,?,?,?,?,?)",
-                     (m.client_id, m.name.strip(), m.number, m.client_matter_id, _cents(m.rate), int(m.active)))
-    return {"id": mid}
+    return {"id": _svc(services.create_matter, m.model_dump())["id"]}
 
 
 @app.put("/api/matters/{mid}")
 def update_matter(mid: int, m: MatterIn):
-    db.execute("UPDATE matters SET client_id=?,name=?,number=?,client_matter_id=?,rate_cents=?,active=? WHERE id=?",
-               (m.client_id, m.name.strip(), m.number, m.client_matter_id, _cents(m.rate), int(m.active), mid))
+    _svc(services.update_matter, mid, {**m.model_dump(), "rate_cents": _cents(m.rate)})
     return {"ok": True}
 
 
@@ -459,54 +468,30 @@ def entries_csv(unbilled: bool = False, client_id: int | None = None, start: str
                     headers={"Content-Disposition": 'attachment; filename="time-entries.csv"'})
 
 
-def _validate(e: EntryIn):
-    if not e.narrative.strip():
-        raise HTTPException(400, "Narrative is required")
-    if not 1 <= e.tenths <= 240:
-        raise HTTPException(400, "Time must be between 0.1 and 24.0 hours")
+def _entry_dict(e: EntryIn) -> dict:
+    d = e.model_dump()
+    if e.rate is None:
+        d.pop("rate")
+    return d
 
 
 @app.post("/api/entries")
 def create_entry(e: EntryIn):
-    _validate(e)
-    rate = _cents(e.rate) if e.rate is not None else billing.resolve_rate(e.client_id, e.matter_id)
-    eid = db.execute(
-        "INSERT INTO time_entries(email_id,client_id,matter_id,work_date,tenths,rate_cents,narrative,dictation_raw,"
-        "task_code,activity_code) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (e.email_id, e.client_id, e.matter_id, e.work_date or dt.date.today().isoformat(), e.tenths, rate,
-         e.narrative.strip(), e.dictation_raw, e.task_code or None, e.activity_code or None))
-    if e.email_id:
-        db.execute("UPDATE emails SET status='logged', client_id=COALESCE(client_id,?), matter_id=COALESCE(matter_id,?) "
-                   "WHERE id=?", (e.client_id, e.matter_id, e.email_id))
-    return {"id": eid}
+    return {"id": _svc(services.create_entry, _entry_dict(e))["id"]}
 
 
 @app.put("/api/entries/{tid}")
 def update_entry(tid: int, e: EntryIn):
-    _validate(e)
-    cur = db.query("SELECT * FROM time_entries WHERE id=?", (tid,), one=True)
-    if not cur:
-        raise HTTPException(404)
-    if cur["invoice_id"]:
-        raise HTTPException(409, "Entry is on an invoice; void the invoice first")
-    rate = _cents(e.rate) if e.rate is not None else billing.resolve_rate(e.client_id, e.matter_id)
-    db.execute("UPDATE time_entries SET client_id=?,matter_id=?,work_date=?,tenths=?,rate_cents=?,narrative=?,"
-               "task_code=?,activity_code=? WHERE id=?",
-               (e.client_id, e.matter_id, e.work_date or cur["work_date"], e.tenths, rate, e.narrative.strip(),
-                e.task_code or None, e.activity_code or None, tid))
+    d = _entry_dict(e)
+    d.pop("email_id", None)
+    d.pop("dictation_raw", None)
+    _svc(services.update_entry, tid, d)
     return {"ok": True}
 
 
 @app.delete("/api/entries/{tid}")
 def delete_entry(tid: int):
-    cur = db.query("SELECT * FROM time_entries WHERE id=?", (tid,), one=True)
-    if not cur:
-        raise HTTPException(404)
-    if cur["invoice_id"]:
-        raise HTTPException(409, "Entry is on an invoice; void the invoice first")
-    db.execute("DELETE FROM time_entries WHERE id=?", (tid,))
-    if cur["email_id"] and not db.query("SELECT 1 FROM time_entries WHERE email_id=?", (cur["email_id"],), one=True):
-        db.execute("UPDATE emails SET status='new' WHERE id=?", (cur["email_id"],))
+    _svc(services.delete_entry, tid)
     return {"ok": True}
 
 
@@ -526,15 +511,12 @@ def list_invoices():
 
 @app.post("/api/invoices")
 def create_invoice(body: InvoiceIn):
-    try:
-        return {"id": billing.create_invoice(body.client_id, body.matter_id, body.start, body.end)}
-    except ValueError as ex:
-        raise HTTPException(400, str(ex))
+    return {"id": _svc(services.create_invoice, body.client_id, body.matter_id, body.start, body.end)["id"]}
 
 
 @app.delete("/api/invoices/{iid}")
 def void_invoice(iid: int):
-    billing.void_invoice(iid)
+    _svc(services.void_invoice, iid)
     return {"ok": True}
 
 
@@ -554,6 +536,139 @@ def invoice_ledes(iid: int):
                         headers={"Content-Disposition": f'attachment; filename="invoice-{num}.txt"'})
     except (KeyError, TypeError):
         raise HTTPException(404)
+
+
+# ---------- export (UI) ----------
+@app.get("/api/export")
+def export_download(format: str = "json", entity: str = "time_entries", preset: str | None = None,
+                    client_id: int | None = None, matter_id: int | None = None, start: str | None = None,
+                    end: str | None = None, billed: str | None = None):
+    if format not in ("json", "csv", "xlsx", "zip", "ledes", "preset"):
+        raise HTTPException(400, "unknown format")
+    f = {"client_id": client_id, "matter_id": matter_id, "start": start, "end": end,
+         "billed": billed if billed in ("billed", "unbilled") else None}
+    return api_v1.render_export(format, entity, preset, f)
+
+
+@app.get("/api/export/presets")
+def get_presets():
+    builtin = set(export.BUILTIN_PRESETS)
+    return {"presets": [{"key": k, "name": p["name"], "entity": p["entity"], "builtin": k in builtin}
+                        for k, p in export.presets().items()],
+            "custom": json.loads(db.get_setting("export_presets") or "{}"),
+            "entities": export.ENTITIES, "example": export.BUILTIN_PRESETS["timesheet"]}
+
+
+class PresetsIn(BaseModel):
+    custom: dict
+
+
+@app.put("/api/export/presets")
+def put_presets(body: PresetsIn):
+    try:
+        export.save_presets(body.custom)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    return {"ok": True}
+
+
+# ---------- API tokens (UI) ----------
+@app.get("/api/tokens")
+def list_tokens():
+    return db.query("SELECT id, name, prefix, scopes, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY id DESC")
+
+
+class TokenIn(BaseModel):
+    name: str
+    scopes: list[str]
+
+
+@app.post("/api/tokens")
+def create_token(body: TokenIn):
+    try:
+        return api_v1.create_token(body.name, body.scopes)  # the only time the token is shown
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+
+
+@app.delete("/api/tokens/{tid}")
+def revoke_token(tid: int):
+    db.execute("UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND revoked_at IS NULL", (tid,))
+    return {"ok": True}
+
+
+# ---------- webhooks (UI) ----------
+class WebhookIn(BaseModel):
+    url: str
+    events: list[str] = ["*"]
+    active: bool = True
+
+
+def _check_hook(w: WebhookIn):
+    if not w.url.lower().startswith(("https://", "http://")):
+        raise HTTPException(400, "URL must start with https:// (or http:// on a private network)")
+    bad = [e for e in w.events if e != "*" and e not in webhooks.EVENTS]
+    if bad:
+        raise HTTPException(400, f"unknown events: {bad}")
+
+
+@app.get("/api/webhooks")
+def list_webhooks():
+    hooks = db.query("SELECT id, url, events, active, created_at, substr(secret,1,10)||'…' secret_hint FROM webhooks ORDER BY id")
+    stats = {r["webhook_id"]: r for r in db.query(
+        "SELECT webhook_id, SUM(status='delivered') ok, SUM(status='failed') failed, SUM(status='pending') pending, "
+        "MAX(created_at) last FROM webhook_deliveries GROUP BY webhook_id")}
+    for h in hooks:
+        h.update({k: stats.get(h["id"], {}).get(k) or 0 for k in ("ok", "failed", "pending")})
+    return {"webhooks": hooks, "events": webhooks.EVENTS}
+
+
+@app.post("/api/webhooks")
+def create_webhook(w: WebhookIn):
+    _check_hook(w)
+    secret = webhooks.new_secret()
+    wid = db.execute("INSERT INTO webhooks(url,secret,events,active) VALUES(?,?,?,?)",
+                     (w.url.strip(), secret, " ".join(w.events) or "*", int(w.active)))
+    return {"id": wid, "secret": secret}  # shown once
+
+
+@app.put("/api/webhooks/{wid}")
+def update_webhook(wid: int, w: WebhookIn):
+    _check_hook(w)
+    db.execute("UPDATE webhooks SET url=?, events=?, active=? WHERE id=?", (w.url.strip(), " ".join(w.events) or "*", int(w.active), wid))
+    return {"ok": True}
+
+
+@app.delete("/api/webhooks/{wid}")
+def delete_webhook(wid: int):
+    db.execute("DELETE FROM webhooks WHERE id=?", (wid,))
+    return {"ok": True}
+
+
+@app.post("/api/webhooks/{wid}/test")
+async def test_webhook(wid: int):
+    n = webhooks.emit("ping", {"message": "PointOne webhook test"}, only_webhook=wid)
+    if not n:
+        raise HTTPException(404, "webhook not found or inactive")
+    await run_in_threadpool(webhooks.run_due)
+    d = db.query("SELECT status, last_code, last_error FROM webhook_deliveries WHERE webhook_id=? ORDER BY id DESC LIMIT 1",
+                 (wid,), one=True)
+    return d
+
+
+@app.get("/api/webhooks/{wid}/deliveries")
+def webhook_deliveries(wid: int):
+    return db.query("SELECT id, event_id, event, status, attempts, last_code, last_error, created_at, next_at, delivered_at "
+                    "FROM webhook_deliveries WHERE webhook_id=? ORDER BY id DESC LIMIT 50", (wid,))
+
+
+@app.post("/api/webhooks/deliveries/{did}/retry")
+def retry_delivery(did: int):
+    webhooks.redeliver(did)
+    return {"ok": True}
+
+
+app.mount("/api/v1", api_v1.api)
 
 
 # ---------- static UI ----------

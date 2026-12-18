@@ -1,0 +1,449 @@
+"""PointOne REST API v1 — for moving time, clients, matters and invoices to other systems.
+
+Auth:      Authorization: Bearer p1_…   (create tokens in Settings → API tokens)
+Scopes:    read (GET), write (POST/PATCH/DELETE), emails (email metadata/bodies)
+Sync:      every list supports ?updated_since=<ISO time> and cursor paging; /changes returns everything changed
+           since a point in time, including deletions, plus the next `since` to store.
+Writes:    send Idempotency-Key on POST to make retries safe.
+Docs:      /api/v1/docs (interactive) and /api/v1/openapi.json
+"""
+import base64
+import datetime as dt
+import hashlib
+import json
+import secrets
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field
+
+from . import billing, db, export, services
+
+api = FastAPI(title="PointOne API", version="1", docs_url="/docs", redoc_url=None, openapi_url="/openapi.json",
+              description=__doc__)
+SCOPES = {"read", "write", "emails"}
+
+
+# ---------------------------------------------------------------- tokens
+
+def hash_token(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
+def create_token(name: str, scopes: list[str]) -> dict:
+    bad = set(scopes) - SCOPES
+    if bad or not scopes:
+        raise ValueError(f"scopes must be a non-empty subset of {sorted(SCOPES)}")
+    tok = "p1_" + secrets.token_urlsafe(32)
+    tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes) VALUES(?,?,?,?)",
+                     (name.strip() or "token", tok[:10], hash_token(tok), " ".join(sorted(set(scopes)))))
+    return {"id": tid, "token": tok, "prefix": tok[:10], "scopes": sorted(set(scopes))}
+
+
+class Caller:
+    def __init__(self, row):
+        self.id, self.name, self.scopes = row["id"], row["name"], set(row["scopes"].split())
+
+    def need(self, scope: str):
+        if scope not in self.scopes:
+            raise HTTPException(403, f"token lacks the '{scope}' scope")
+
+
+def caller(authorization: str = Header(None, description="Bearer p1_…")) -> Caller:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "missing bearer token")
+    row = db.query("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL",
+                   (hash_token(authorization[7:].strip()),), one=True)
+    if not row:
+        raise HTTPException(401, "invalid or revoked token")
+    db.execute("UPDATE api_tokens SET last_used_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (row["id"],))
+    return Caller(row)
+
+
+def reader(c: Caller = Depends(caller)) -> Caller:
+    c.need("read")
+    return c
+
+
+def writer(c: Caller = Depends(caller)) -> Caller:
+    c.need("write")
+    return c
+
+
+# ---------------------------------------------------------------- errors
+
+_CODES = {400: "invalid", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 422: "invalid"}
+
+
+@api.exception_handler(HTTPException)
+async def _http_err(request: Request, ex: HTTPException):
+    return JSONResponse({"error": {"code": _CODES.get(ex.status_code, "error"), "message": ex.detail}}, ex.status_code)
+
+
+@api.exception_handler(services.NotFound)
+async def _nf(request, ex):
+    return JSONResponse({"error": {"code": "not_found", "message": str(ex)}}, 404)
+
+
+@api.exception_handler(services.Conflict)
+async def _cf(request, ex):
+    return JSONResponse({"error": {"code": "conflict", "message": str(ex)}}, 409)
+
+
+@api.exception_handler(services.Invalid)
+async def _iv(request, ex):
+    return JSONResponse({"error": {"code": "invalid", "message": str(ex)}}, 400)
+
+
+# ---------------------------------------------------------------- paging
+
+def _enc(ts: str, i: int) -> str:
+    return base64.urlsafe_b64encode(f"{ts}|{i}".encode()).decode().rstrip("=")
+
+
+def _dec(c: str) -> tuple[str, int]:
+    try:
+        ts, i = base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)).decode().rsplit("|", 1)
+        return ts, int(i)
+    except Exception:
+        raise HTTPException(400, "bad cursor")
+
+
+def _norm_since(s: str | None) -> str | None:
+    if not s:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "updated_since must be an ISO 8601 timestamp")
+    if d.tzinfo:
+        d = d.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return d.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def page(base_sql: str, alias: str, where: list[str], args: list, shape, limit: int, cursor: str | None,
+         updated_since: str | None) -> dict:
+    where, args = list(where), list(args)
+    if updated_since:
+        where.append(f"{alias}.updated_at > ?"); args.append(_norm_since(updated_since))
+    if cursor:
+        ts, i = _dec(cursor)
+        where.append(f"({alias}.updated_at > ? OR ({alias}.updated_at = ? AND {alias}.id > ?))"); args += [ts, ts, i]
+    sql = base_sql + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY {alias}.updated_at, {alias}.id LIMIT ?"
+    rows = db.query(sql, args + [limit + 1])
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"data": [shape(r) for r in rows], "has_more": more,
+            "next_cursor": _enc(rows[-1]["updated_at"], rows[-1]["id"]) if more else None}
+
+
+Limit = Query(100, ge=1, le=500)
+
+
+# ---------------------------------------------------------------- idempotency
+
+def _idem_get(key: str | None, c: Caller):
+    if not key:
+        return None
+    row = db.query("SELECT * FROM idempotency_keys WHERE key=? AND token_id=?", (key, c.id), one=True)
+    return JSONResponse(json.loads(row["response"]), row["status"], headers={"Idempotent-Replayed": "true"}) if row else None
+
+
+def _idem_put(key: str | None, c: Caller, status: int, body) -> JSONResponse:
+    if key:
+        db.execute("INSERT OR IGNORE INTO idempotency_keys(key,token_id,status,response) VALUES(?,?,?,?)",
+                   (key, c.id, status, json.dumps(body)))
+        db.execute("DELETE FROM idempotency_keys WHERE created_at < datetime('now','-1 day')")
+    return JSONResponse(body, status)
+
+
+# ---------------------------------------------------------------- meta
+
+@api.get("/", summary="API info and who you are")
+def meta(c: Caller = Depends(caller)):
+    return {"api": "pointone", "version": 1, "app_version": export.VERSION, "token": {"name": c.name, "scopes": sorted(c.scopes)},
+            "server_time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "currency": services.currency(),
+            "resources": ["/clients", "/matters", "/time-entries", "/invoices", "/emails", "/changes", "/deleted", "/export"]}
+
+
+# ---------------------------------------------------------------- clients
+
+class ClientIn(BaseModel):
+    name: str | None = None
+    code: str | None = None
+    rate: float | None = Field(None, description="Hourly rate in currency units")
+    rate_cents: int | None = None
+    billing_email: str | None = None
+    address: str | None = None
+    active: bool | None = None
+
+
+@api.get("/clients", summary="List clients")
+def list_clients(active: bool | None = None, updated_since: str | None = None, cursor: str | None = None,
+                 limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = ([], [])
+    if active is not None:
+        w.append("c.active=?"); a.append(int(active))
+    return page("SELECT c.* FROM clients c", "c", w, a, services.client_out, limit, cursor, updated_since)
+
+
+@api.get("/clients/{cid}")
+def get_client(cid: int, c: Caller = Depends(reader)):
+    return services.get_client(cid)
+
+
+@api.post("/clients", status_code=201)
+def post_client(body: ClientIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201,
+                                                      services.create_client(body.model_dump(exclude_none=True)))
+
+
+@api.patch("/clients/{cid}")
+def patch_client(cid: int, body: ClientIn, c: Caller = Depends(writer)):
+    return services.update_client(cid, body.model_dump(exclude_unset=True))
+
+
+# ---------------------------------------------------------------- matters
+
+class MatterIn(BaseModel):
+    client_id: int | None = None
+    client_uid: str | None = None
+    name: str | None = None
+    number: str | None = None
+    client_matter_id: str | None = None
+    rate: float | None = None
+    rate_cents: int | None = None
+    active: bool | None = None
+
+
+@api.get("/matters", summary="List matters")
+def list_matters(client_id: int | None = None, active: bool | None = None, updated_since: str | None = None,
+                 cursor: str | None = None, limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = [], []
+    if client_id:
+        w.append("m.client_id=?"); a.append(client_id)
+    if active is not None:
+        w.append("m.active=?"); a.append(int(active))
+    return page(services.MATTER_SQL, "m", w, a, services.matter_out, limit, cursor, updated_since)
+
+
+@api.get("/matters/{mid}")
+def get_matter(mid: int, c: Caller = Depends(reader)):
+    return services.get_matter(mid)
+
+
+@api.post("/matters", status_code=201)
+def post_matter(body: MatterIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201,
+                                                      services.create_matter(body.model_dump(exclude_none=True)))
+
+
+@api.patch("/matters/{mid}")
+def patch_matter(mid: int, body: MatterIn, c: Caller = Depends(writer)):
+    return services.update_matter(mid, body.model_dump(exclude_unset=True))
+
+
+# ---------------------------------------------------------------- time entries
+
+class EntryIn(BaseModel):
+    client_id: int | None = None
+    client_uid: str | None = None
+    matter_id: int | None = None
+    matter_uid: str | None = None
+    work_date: str | None = Field(None, description="YYYY-MM-DD; defaults to today")
+    tenths: int | None = Field(None, description="Time in tenths of an hour (3 = 0.3h). Or send hours or minutes.")
+    hours: float | None = None
+    minutes: int | None = Field(None, description="Rounded up to the next tenth")
+    narrative: str | None = None
+    task_code: str | None = None
+    activity_code: str | None = None
+    rate: float | None = Field(None, description="Override; defaults to matter → client → default rate")
+    rate_cents: int | None = None
+
+
+@api.get("/time-entries", summary="List time entries")
+def list_entries(client_id: int | None = None, matter_id: int | None = None, start: str | None = None,
+                 end: str | None = None, billed: bool | None = None, invoice_id: int | None = None,
+                 updated_since: str | None = None, cursor: str | None = None, limit: int = Limit,
+                 c: Caller = Depends(reader)):
+    w, a = [], []
+    for col, v in (("t.client_id", client_id), ("t.matter_id", matter_id), ("t.invoice_id", invoice_id)):
+        if v:
+            w.append(f"{col}=?"); a.append(v)
+    if start:
+        w.append("t.work_date>=?"); a.append(start)
+    if end:
+        w.append("t.work_date<=?"); a.append(end)
+    if billed is not None:
+        w.append("t.invoice_id IS NOT NULL" if billed else "t.invoice_id IS NULL")
+    return page(services.ENTRY_SQL, "t", w, a, services.entry_out, limit, cursor, updated_since)
+
+
+@api.get("/time-entries/{tid}")
+def get_entry(tid: int, c: Caller = Depends(reader)):
+    return services.get_entry(tid)
+
+
+@api.post("/time-entries", status_code=201, summary="Create a time entry (e.g. from a phone system or calendar)")
+def post_entry(body: EntryIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201,
+                                                      services.create_entry(body.model_dump(exclude_none=True)))
+
+
+@api.patch("/time-entries/{tid}", summary="Update an unbilled entry")
+def patch_entry(tid: int, body: EntryIn, c: Caller = Depends(writer)):
+    return services.update_entry(tid, body.model_dump(exclude_unset=True))
+
+
+@api.delete("/time-entries/{tid}", status_code=204, summary="Delete an unbilled entry")
+def delete_entry(tid: int, c: Caller = Depends(writer)):
+    services.delete_entry(tid)
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- invoices
+
+class InvoiceIn(BaseModel):
+    client_id: int
+    matter_id: int | None = None
+    start: str
+    end: str
+
+
+@api.get("/invoices", summary="List invoices")
+def list_invoices(client_id: int | None = None, updated_since: str | None = None, cursor: str | None = None,
+                  limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = ([], [])
+    if client_id:
+        w.append("i.client_id=?"); a.append(client_id)
+    return page(services.INVOICE_SQL, "i", w, a, services.invoice_out, limit, cursor, updated_since)
+
+
+@api.get("/invoices/{iid}", summary="Invoice with its lines")
+def get_invoice(iid: int, c: Caller = Depends(reader)):
+    return services.get_invoice(iid, lines=True)
+
+
+@api.get("/invoices/{iid}/ledes", response_class=PlainTextResponse, summary="LEDES 1998B")
+def get_invoice_ledes(iid: int, c: Caller = Depends(reader)):
+    services.get_invoice(iid, lines=False)
+    return PlainTextResponse(billing.invoice_ledes(iid))
+
+
+@api.get("/invoices/{iid}/html", response_class=HTMLResponse, summary="Printable invoice")
+def get_invoice_html(iid: int, c: Caller = Depends(reader)):
+    services.get_invoice(iid, lines=False)
+    return HTMLResponse(billing.invoice_html(iid))
+
+
+@api.post("/invoices", status_code=201, summary="Invoice a client's unbilled time for a period")
+def post_invoice(body: InvoiceIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    return _idem_get(idempotency_key, c) or _idem_put(
+        idempotency_key, c, 201, services.create_invoice(body.client_id, body.matter_id, body.start, body.end))
+
+
+@api.delete("/invoices/{iid}", status_code=204, summary="Void an invoice (its time returns to unbilled)")
+def delete_invoice(iid: int, c: Caller = Depends(writer)):
+    services.void_invoice(iid)
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- emails (metadata)
+
+@api.get("/emails", summary="Email metadata (requires the 'emails' scope)")
+def list_emails(status: str | None = Query(None, pattern="^(new|logged|ignored)$"), client_id: int | None = None,
+                folder: str | None = None, after_id: int = 0, include_body: bool = False, limit: int = Limit,
+                c: Caller = Depends(caller)):
+    c.need("emails")
+    w, a = ["e.id > ?"], [after_id]
+    if status:
+        w.append("e.status=?"); a.append(status)
+    if client_id:
+        w.append("e.client_id=?"); a.append(client_id)
+    if folder:
+        w.append("e.folder=?"); a.append(folder)
+    cols = ("e.id, e.message_id, e.folder, e.direction, e.thread_key, e.from_addr, e.from_name, e.to_addrs, e.cc_addrs, "
+            "e.subject, e.sent_at, e.word_count, e.status, e.client_id, c.uid client_uid, e.matter_id, m.uid matter_uid"
+            + (", e.body_text" if include_body else ", e.snippet"))
+    rows = db.query(f"SELECT {cols} FROM emails e LEFT JOIN clients c ON c.id=e.client_id LEFT JOIN matters m ON "
+                    f"m.id=e.matter_id WHERE {' AND '.join(w)} ORDER BY e.id LIMIT ?", a + [limit + 1])
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"data": rows, "has_more": more, "next_after_id": rows[-1]["id"] if more else None}
+
+
+# ---------------------------------------------------------------- sync helpers
+
+@api.get("/deleted", summary="Records deleted since a time")
+def deleted(since: str = Query(..., description="ISO 8601"), c: Caller = Depends(reader)):
+    return {"data": db.query("SELECT entity, entity_id id, uid, deleted_at FROM deleted_records WHERE deleted_at > ? "
+                             "ORDER BY deleted_at, id", (_norm_since(since),))}
+
+
+@api.get("/changes", summary="Everything changed since a time (store next_since for the next call)")
+def changes(since: str | None = Query(None, description="ISO 8601; omit for a full snapshot"), limit: int = Query(1000, ge=1, le=5000),
+            c: Caller = Depends(reader)):
+    # Take the high-water mark *before* reading so nothing written during the read is skipped next time.
+    mark = db.query(f"SELECT {db._NOW} t", one=True)["t"]
+    s = _norm_since(since) or "0000"
+    out, truncated = {}, False
+    for key, sql, alias, shape in (("clients", "SELECT c.* FROM clients c", "c", services.client_out),
+                                   ("matters", services.MATTER_SQL, "m", services.matter_out),
+                                   ("time_entries", services.ENTRY_SQL, "t", services.entry_out),
+                                   ("invoices", services.INVOICE_SQL, "i", services.invoice_out)):
+        rows = db.query(f"{sql} WHERE {alias}.updated_at > ? AND {alias}.updated_at <= ? ORDER BY {alias}.updated_at, "
+                        f"{alias}.id LIMIT ?", (s, mark, limit + 1))
+        truncated |= len(rows) > limit
+        out[key] = [shape(r) for r in rows[:limit]]
+    out["deleted"] = db.query("SELECT entity, entity_id id, uid, deleted_at FROM deleted_records "
+                              "WHERE deleted_at > ? AND deleted_at <= ? ORDER BY deleted_at", (s, mark))
+    if truncated:
+        # fall back to the oldest last-row timestamp so the next call continues where this one stopped
+        lasts = [v[-1]["updated_at"] for k, v in out.items() if k != "deleted" and len(v) == limit]
+        # step back 1 ms so rows sharing the boundary timestamp are re-sent rather than skipped (upsert by uid)
+        b = dt.datetime.strptime(min(lasts), "%Y-%m-%dT%H:%M:%S.%fZ") - dt.timedelta(milliseconds=1)
+        mark = b.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return {"since": since, "next_since": mark, "truncated": truncated, **out}
+
+
+# ---------------------------------------------------------------- export
+
+@api.get("/export", summary="Download an export (json, csv, xlsx, zip, ledes, or a preset)")
+def export_endpoint(format: str = Query("json", pattern="^(json|csv|xlsx|zip|ledes|preset)$"),
+                    entity: str = Query("time_entries"), preset: str | None = None, client_id: int | None = None,
+                    matter_id: int | None = None, start: str | None = None, end: str | None = None,
+                    billed: str | None = Query(None, pattern="^(billed|unbilled)$"), updated_since: str | None = None,
+                    c: Caller = Depends(reader)):
+    f = {"client_id": client_id, "matter_id": matter_id, "start": start, "end": end, "billed": billed,
+         "updated_since": _norm_since(updated_since)}
+    return render_export(format, entity, preset, f)
+
+
+def render_export(fmt: str, entity: str, preset: str | None, f: dict) -> Response:
+    stamp = dt.date.today().isoformat()
+    if fmt == "json":
+        return Response(export.to_json(f), media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-{stamp}.json"'})
+    if fmt == "csv":
+        if entity not in export.ENTITIES:
+            raise HTTPException(400, f"entity must be one of {export.ENTITIES}")
+        return Response(export.to_csv(export.dataset(entity, f)), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-{entity}-{stamp}.csv"'})
+    if fmt == "xlsx":
+        return Response(export.to_xlsx(f), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-{stamp}.xlsx"'})
+    if fmt == "zip":
+        return Response(export.to_zip(f), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-export-{stamp}.zip"'})
+    if fmt == "ledes":
+        return Response(export.ledes_bundle(f), media_type="text/plain",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-ledes-{stamp}.txt"'})
+    if fmt == "preset":
+        try:
+            body, _name = export.preset_csv(preset or "", f)
+        except KeyError:
+            raise HTTPException(404, f"unknown preset '{preset}'")
+        return Response(body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="pointone-{preset}-{stamp}.csv"'})
+    raise HTTPException(400, "unknown format")

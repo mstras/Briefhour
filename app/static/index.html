@@ -54,6 +54,7 @@
     <button id="tManual">+ Manual entry</button>
     <button id="tReview" class="ai-btn hidden">✨ Pre-bill review</button>
     <a id="tCsv" class="button ghost" href="#">Export CSV</a>
+    <button class="ghost" onclick="showTab('settings');setTimeout(()=>document.getElementById('expCard')?.scrollIntoView({behavior:'smooth'}),400)">More exports…</button>
   </div>
   <div id="tSummary" class="summary"></div>
   <div id="tReviewOut" class="card review hidden"></div>

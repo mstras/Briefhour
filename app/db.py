@@ -137,6 +137,97 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+SCHEMA_INTEGRATION = """
+-- Deletions, so API consumers syncing by updated_since also learn what disappeared.
+CREATE TABLE IF NOT EXISTS deleted_records (
+    id         INTEGER PRIMARY KEY,
+    entity     TEXT NOT NULL,
+    entity_id  INTEGER NOT NULL,
+    uid        TEXT,
+    deleted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS deleted_since ON deleted_records(deleted_at);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    prefix       TEXT NOT NULL,          -- first characters, shown in the UI
+    token_hash   TEXT NOT NULL UNIQUE,   -- sha256 of the token; the token itself is never stored
+    scopes       TEXT NOT NULL,          -- space-separated: read write emails
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    last_used_at TEXT,
+    revoked_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key        TEXT NOT NULL,
+    token_id   INTEGER NOT NULL,
+    status     INTEGER NOT NULL,
+    response   TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (key, token_id)
+);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+    id         INTEGER PRIMARY KEY,
+    url        TEXT NOT NULL,
+    secret     TEXT NOT NULL,
+    events     TEXT NOT NULL DEFAULT '*',  -- space-separated event names or *
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id          INTEGER PRIMARY KEY,
+    webhook_id  INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    event_id    TEXT NOT NULL,
+    event       TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | delivered | failed
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    next_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    last_code   INTEGER,
+    last_error  TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS deliveries_due ON webhook_deliveries(status, next_at);
+"""
+
+# Entities exposed to other systems get a stable public uid, updated_at and deletion tombstones.
+TRACKED = {"clients": "client", "matters": "matter", "time_entries": "time_entry", "invoices": "invoice",
+           "match_rules": "rule"}
+_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+_UUID = ("lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||"
+         "substr('89ab',1+(abs(random())%4),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA_INTEGRATION)
+    for table, entity in TRACKED.items():
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if "uid" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN uid TEXT")
+        if "updated_at" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN updated_at TEXT")
+        conn.execute(f"UPDATE {table} SET uid={_UUID} WHERE uid IS NULL")
+        conn.execute(f"UPDATE {table} SET updated_at={_NOW} WHERE updated_at IS NULL")
+        conn.executescript(f"""
+            CREATE UNIQUE INDEX IF NOT EXISTS {table}_uid ON {table}(uid);
+            CREATE INDEX IF NOT EXISTS {table}_updated ON {table}(updated_at, id);
+            CREATE TRIGGER IF NOT EXISTS {table}_ai AFTER INSERT ON {table} BEGIN
+                UPDATE {table} SET uid = COALESCE(NEW.uid, {_UUID}), updated_at = {_NOW} WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS {table}_au AFTER UPDATE ON {table}
+                WHEN NEW.updated_at IS OLD.updated_at BEGIN
+                UPDATE {table} SET updated_at = {_NOW} WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS {table}_ad AFTER DELETE ON {table} BEGIN
+                INSERT INTO deleted_records(entity, entity_id, uid) VALUES ('{entity}', OLD.id, OLD.uid);
+            END;
+        """)
+
+
 def init() -> None:
     d = os.path.dirname(DB_PATH)
     if d:
@@ -145,6 +236,7 @@ def init() -> None:
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
