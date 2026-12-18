@@ -10,8 +10,9 @@ services:
     volumes:
       - ./data:/data   # SQLite DB + Whisper model cache
 
-  # Optional: local LLM to turn dictation into polished billing narratives.
-  # CPU-only is fine for a 3B model (a few seconds per narrative).
+  # Optional internal model for the AI features (nothing leaves your server).
+  # CPU-only works for small models (a few seconds per call); a GPU makes 8B+ models practical.
+  # .env: AI_PROVIDER=ollama  AI_BASE_URL=http://pointone-ollama:11434  AI_MODEL=llama3.2:3b  AI_POLICY_ACK=no-training-confirmed
   # Start with: docker compose --profile llm up -d
   # then once: docker exec pointone-ollama ollama pull llama3.2:3b
   ollama:

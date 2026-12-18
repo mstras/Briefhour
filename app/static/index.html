@@ -14,15 +14,24 @@
     <button data-tab="time">Time</button>
     <button data-tab="clients">Clients</button>
     <button data-tab="invoices">Invoices</button>
+    <button data-tab="settings">Settings</button>
   </nav>
-  <div class="top-right"><span id="syncStatus" class="muted small"></span><button id="syncBtn" class="ghost">Sync</button></div>
+  <div class="top-right">
+    <button id="aiBadge" class="ai-badge off" title="AI data policy">AI off</button>
+    <span id="syncStatus" class="muted small"></span><button id="syncBtn" class="ghost">Sync</button>
+  </div>
 </header>
 
 <!-- INBOX -->
 <section id="tab-inbox" class="tab active">
   <div class="inbox">
+    <aside class="folder-pane" id="folderPane">
+      <div class="folder-head"><span>Folders</span><button class="icon" id="folderRefresh" title="Reload folder list">⟳</button></div>
+      <ul id="folderTree" class="folder-tree"></ul>
+    </aside>
     <aside class="list-pane">
       <div class="filters">
+        <select id="fFolder" class="mobile-only"><option value="">All folders</option></select>
         <select id="fStatus">
           <option value="new">To bill</option><option value="logged">Logged</option>
           <option value="ignored">Not billable</option><option value="all">All</option>
@@ -43,9 +52,11 @@
     <label><input type="checkbox" id="tUnbilled" checked> Unbilled only</label>
     <input type="date" id="tStart"> <span class="muted">to</span> <input type="date" id="tEnd">
     <button id="tManual">+ Manual entry</button>
+    <button id="tReview" class="ai-btn hidden">✨ Pre-bill review</button>
     <a id="tCsv" class="button ghost" href="#">Export CSV</a>
   </div>
   <div id="tSummary" class="summary"></div>
+  <div id="tReviewOut" class="card review hidden"></div>
   <table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Narrative</th><th class="num">Hrs</th><th class="num">Amount</th><th></th></tr></thead>
     <tbody id="tRows"></tbody></table>
 </section>
@@ -75,6 +86,47 @@
   <table class="grid"><thead><tr><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th></th></tr></thead>
     <tbody id="invRows"></tbody></table>
 </section>
+
+<!-- SETTINGS -->
+<section id="tab-settings" class="tab"><div id="settingsBody" class="settings"></div></section>
+
+<!-- folder mapping -->
+<dialog id="folderDlg">
+  <form method="dialog" id="folderForm">
+    <h3 id="folderTitle">Folder</h3>
+    <p class="muted small" id="folderInfo"></p>
+    <label>Client <select name="client_id"></select></label>
+    <label>Matter <select name="matter_id"></select></label>
+    <label class="check"><input type="checkbox" name="sync"> Sync this folder</label>
+    <div class="actions">
+      <button value="clear" class="ghost" formnovalidate>Clear mapping</button>
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="ok">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- AI policy -->
+<dialog id="aiDlg">
+  <div class="policy">
+    <h3>AI data policy</h3>
+    <div id="aiDlgStatus"></div>
+    <p><strong>Client email and billing records are privileged and confidential.</strong> PointOne only sends data to an AI model
+    that you configure, and only when you press an AI button.</p>
+    <p>Only use:</p>
+    <ul>
+      <li><strong>Internal models</strong> that run on hardware you control (Ollama, vLLM, LM Studio), or</li>
+      <li><strong>Paid commercial APIs</strong> whose contract states that your prompts and outputs are <em>not used to train or improve models</em>, ideally with zero data retention.</li>
+    </ul>
+    <p><strong>Never use</strong> free tiers, consumer chat apps, trial keys, or any public or "learning" service that may keep or train on what you send.
+    Free and paid tiers of the same vendor often have different terms.</p>
+    <p class="muted small">Before enabling a provider, read its current data-use terms, sign its data processing addendum where offered,
+    and confirm it satisfies your professional-responsibility obligations (confidentiality, competence, client consent where required).
+    Set <code>AI_POLICY_ACK=no-training-confirmed</code> only after you have done this. PointOne logs each AI call (feature, provider, size), never its content.
+    AI output is a draft: the attorney reviews every entry before it is saved or billed.</p>
+    <div class="actions"><button onclick="this.closest('dialog').close()">Close</button></div>
+  </div>
+</dialog>
 
 <!-- entry editor -->
 <dialog id="entryDlg">

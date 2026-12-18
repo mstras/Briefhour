@@ -1,10 +1,8 @@
 """Speech-to-text (local faster-whisper, CPU) and narrative cleanup (optional Ollama)."""
-import json
 import logging
 import os
 import re
 import threading
-import urllib.request
 
 log = logging.getLogger("dictation")
 _model = None
@@ -30,19 +28,7 @@ def transcribe(path: str) -> str:
 
 
 _FILLERS = re.compile(r"\b(um+|uh+|er+|ah+|you know|like,)\s*", re.I)
-
-PROMPT = """You turn an attorney's dictated note into one legal billing narrative line.
-Rules:
-- Start with an action verb in the present tense (Review, Draft, Revise, Correspond with, Confer with, Analyze, Prepare).
-- Be concise and specific: 1-2 sentences, under 40 words. Use "re:" for the subject.
-- Use only facts in the note or the email subject. Never invent names, documents or outcomes.
-- Do not mention time spent, rates or the word "dictation".
-- Output only the narrative text, no quotes, no preamble.
-
-Email subject: {subject}
-Client: {client}
-Dictated note: {note}
-"""
+_WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
 
 
 def basic_cleanup(text: str) -> str:
@@ -53,25 +39,33 @@ def basic_cleanup(text: str) -> str:
     return t[:1].upper() + t[1:]
 
 
-def polish(note: str, subject: str = "", client: str = "") -> str:
-    """Return a billing narrative. Falls back to simple cleanup if Ollama isn't configured or fails."""
-    url = os.environ.get("OLLAMA_URL", "").rstrip("/")
-    if not note.strip():
-        return ""
-    if not url:
-        return basic_cleanup(note)
-    payload = {
-        "model": os.environ.get("OLLAMA_MODEL", "llama3.2:3b"),
-        "prompt": PROMPT.format(subject=subject or "(none)", client=client or "(unassigned)", note=note),
-        "stream": False,
-        "options": {"temperature": 0.2},
-    }
-    try:
-        req = urllib.request.Request(f"{url}/api/generate", data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=int(os.environ.get("OLLAMA_TIMEOUT", "90"))) as r:
-            out = json.loads(r.read())["response"].strip().strip('"').strip()
-        return out or basic_cleanup(note)
-    except Exception as ex:
-        log.warning("ollama failed, using basic cleanup: %s", ex)
-        return basic_cleanup(note)
+def spoken_tenths(text: str) -> int | None:
+    """'point three' / '0.3 hours' / '20 minutes' / 'half an hour' → tenths (rounded up)."""
+    t = (text or "").lower()
+    m = re.search(r"\bpoint (one|two|three|four|five|six|seven|eight|nine)\b", t)
+    if m:
+        return _WORDNUM[m.group(1)]
+    m = re.search(r"\b(\d+(?:\.\d)?)\s*(?:hours?|hrs?)\b", t)
+    if m:
+        return max(1, round(float(m.group(1)) * 10))
+    m = re.search(r"\b(\d{1,3})\s*(?:minutes?|mins?)\b", t)
+    if m:
+        return max(1, -(-int(m.group(1)) // 6))
+    if re.search(r"\bhalf an hour\b", t):
+        return 5
+    return None
+
+
+def polish(note: str, subject: str = "", client: str = "") -> dict:
+    """Return {"narrative", "tenths", "ai"}. Uses the configured AI provider if enabled, else simple cleanup."""
+    from . import ai  # local import avoids a cycle at startup
+    if not (note or "").strip():
+        return {"narrative": "", "tenths": None, "ai": False}
+    if ai.enabled():
+        try:
+            r = ai.polish(note, subject, client)
+            if r["narrative"]:
+                return {**r, "tenths": r["tenths"] or spoken_tenths(note), "ai": True}
+        except Exception as ex:
+            log.warning("AI polish failed, using basic cleanup: %s", ex)
+    return {"narrative": basic_cleanup(note), "tenths": spoken_tenths(note), "ai": False}

@@ -10,6 +10,9 @@ const firstOfMonth = () => { const d = new Date(); return new Date(d.getFullYear
 
 let clients = [];
 let emails = [];
+let folderList = [];
+let selFolder = "";
+let AI = { enabled: false };
 let current = null; // email detail
 let selTenths = null;
 
@@ -32,7 +35,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.data
 function showTab(name) {
   $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
-  ({ inbox: loadEmails, time: loadEntries, clients: renderClients, invoices: loadInvoices })[name]?.();
+  ({ inbox: () => { loadFolders(); loadEmails(); }, time: loadEntries, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.();
 }
 
 // ---------- clients cache / selects ----------
@@ -54,12 +57,90 @@ function clientOptions(value) {
     .map((c) => `<option value="${c.id}" ${c.id == value ? "selected" : ""}>${esc(c.name)}</option>`).join("");
 }
 
+// ---------- folders ----------
+const FICON = { inbox: "📥", sent: "➤", drafts: "✎", junk: "⚠", trash: "🗑", archive: "🗄", system: "·", other: "📁" };
+const FORDER = { inbox: 0, sent: 1, other: 2, archive: 3, drafts: 4, junk: 5, trash: 6, system: 7 };
+
+async function loadFolders() {
+  try { folderList = await api("/api/folders"); } catch { return; }
+  // build a tree from "/"-separated paths; parents that the server didn't list become plain containers
+  const root = { children: new Map() };
+  for (const f of folderList) {
+    let node = root, acc = [];
+    for (const part of f.path.split("/")) {
+      acc.push(part);
+      if (!node.children.has(part)) node.children.set(part, { name: part, path: acc.join("/"), children: new Map(), f: null });
+      node = node.children.get(part);
+    }
+    node.f = f;
+  }
+  const sumNew = (n) => (n.f?.new || 0) + [...n.children.values()].reduce((a, c) => a + sumNew(c), 0);
+  const rank = (n) => (n.f ? FORDER[n.f.special] ?? 2 : 2);
+  const render = (node, depth) => [...node.children.values()]
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .map((n) => {
+      const f = n.f || {}, kids = n.children.size ? `<ul>${render(n, depth + 1)}</ul>` : "";
+      const count = f.new || (!n.children.size ? 0 : 0);
+      const redundant = f.client_name && f.map_source !== "manual" && n.path.toLowerCase().includes(f.client_name.toLowerCase());
+      const tag = f.client_name && !redundant ? `<div class="ftag">${esc(f.client_name)}${f.matter_name ? " · " + esc(f.matter_name) : ""}${f.map_source === "manual" ? " (manual)" : ""}</div>` : "";
+      const childNew = n.children.size ? sumNew(n) - (f.new || 0) : 0;
+      return `<li><div class="frow ${selFolder === n.path ? "sel" : ""} ${f.id !== undefined && f.syncing === false ? "nosync" : ""}" data-path="${esc(n.path)}" title="${esc(n.path)}${f.syncing === false ? " (not synced)" : ""}">
+        <span class="ficon">${f.client_id ? '<span class="cdot"></span>' : FICON[f.special] || "📁"}</span>
+        <span class="fname">${esc(n.name)}</span>
+        ${count ? `<span class="count">${count}</span>` : childNew ? `<span class="count muted">${childNew}</span>` : ""}
+        ${f.id ? `<button class="gear" data-fid="${f.id}" title="Map to client / sync">⚙</button>` : ""}
+      </div>${tag}${kids}</li>`;
+    }).join("");
+  const totalNew = folderList.reduce((a, f) => a + (f.new || 0), 0);
+  $("#folderTree").innerHTML = `<li><div class="frow ${selFolder === "" ? "sel" : ""}" data-path=""><span class="ficon">✉</span><span class="fname">All mail</span>${totalNew ? `<span class="count">${totalNew}</span>` : ""}</div></li>` + render(root, 0);
+  const fs = $("#fFolder"), v = fs.value;
+  fs.innerHTML = `<option value="">All folders</option>` + folderList.filter((f) => f.total || f.syncing)
+    .map((f) => `<option value="${esc(f.path)}">${esc(f.path)}${f.new ? ` (${f.new})` : ""}</option>`).join("");
+  fs.value = v;
+}
+$("#folderTree").addEventListener("click", (ev) => {
+  const g = ev.target.closest(".gear");
+  if (g) { ev.stopPropagation(); return openFolderDlg(+g.dataset.fid); }
+  const row = ev.target.closest(".frow");
+  if (!row) return;
+  selFolder = row.dataset.path; $("#fFolder").value = selFolder;
+  $$(".frow").forEach((r) => r.classList.toggle("sel", r === row));
+  loadEmails();
+});
+$("#fFolder").addEventListener("change", () => { selFolder = $("#fFolder").value; loadEmails(); loadFolders(); });
+$("#folderRefresh").onclick = async () => {
+  try { const r = await api("/api/folders/refresh", { method: "POST" }); toast(`${r.folders} folders`); } catch (err) { toast(err.message, 4000); }
+  loadFolders();
+};
+
+function openFolderDlg(fid) {
+  const f = folderList.find((x) => x.id === fid); if (!f) return;
+  const dlg = $("#folderDlg"), form = $("#folderForm");
+  $("#folderTitle").textContent = f.path;
+  $("#folderInfo").textContent = f.map_source === "pattern" ? "Mapped automatically from the folder name. Choosing a client here overrides it."
+    : f.map_source === "manual" ? "Mapped manually." : "Not mapped. Emails filed here will be tagged with the client you choose.";
+  form.client_id.innerHTML = clientOptions(f.client_id);
+  fillMatters(form.matter_id, f.client_id, false, f.matter_id || "");
+  form.client_id.onchange = () => fillMatters(form.matter_id, form.client_id.value);
+  form.sync.checked = !!f.syncing;
+  dlg.onclose = async () => {
+    const v = dlg.returnValue; if (v !== "ok" && v !== "clear") return;
+    const body = v === "clear" ? { clear_mapping: true } : { client_id: +form.client_id.value || null, matter_id: +form.matter_id.value || null };
+    if (v === "ok" && form.sync.checked !== !!f.syncing) body.sync = form.sync.checked;
+    try { const r = await api(`/api/folders/${fid}`, { method: "PATCH", body }); toast(r.retagged ? `Saved · re-tagged ${r.retagged} emails` : "Saved"); }
+    catch (err) { toast(err.message, 4000); }
+    await loadClients(); loadFolders(); loadEmails();
+  };
+  dlg.returnValue = ""; dlg.showModal();
+}
+
 // ---------- inbox ----------
 ["#fStatus", "#fClient"].forEach((s) => $(s).addEventListener("change", loadEmails));
 $("#fQ").addEventListener("input", () => { clearTimeout(loadEmails._t); loadEmails._t = setTimeout(loadEmails, 250); });
 
 async function loadEmails() {
   const p = new URLSearchParams({ status: $("#fStatus").value, q: $("#fQ").value });
+  if (selFolder) p.set("folder", selFolder);
   if ($("#fClient").value) p.set("client_id", $("#fClient").value);
   emails = await api("/api/emails?" + p);
   $("#emailList").innerHTML = emails.length ? emails.map((e) => `
@@ -88,7 +169,7 @@ function renderDetail() {
   $("#detail").innerHTML = `
     <button class="ghost back" id="back">← Inbox</button>
     <h2>${esc(e.subject || "(no subject)")}</h2>
-    <div class="hdrs">${e.direction === "out" ? "Sent" : "From"}: ${esc(e.from_name)} &lt;${esc(e.from_addr)}&gt; · To: ${esc(e.to_addrs)}${e.cc_addrs ? " · Cc: " + esc(e.cc_addrs) : ""} · ${new Date(e.sent_at).toLocaleString()}</div>
+    <div class="hdrs">${e.folder ? `📁 ${esc(e.folder)} · ` : ""}${e.direction === "out" ? "Sent" : "From"}: ${esc(e.from_name)} &lt;${esc(e.from_addr)}&gt; · To: ${esc(e.to_addrs)}${e.cc_addrs ? " · Cc: " + esc(e.cc_addrs) : ""} · ${new Date(e.sent_at).toLocaleString()}</div>
     <div class="assign">
       <select id="dClient">${clientOptions(e.client_id)}</select>
       <select id="dMatter"></select>
@@ -98,7 +179,9 @@ function renderDetail() {
     <div class="body">${esc(e.body_text || e.snippet)}</div>
     ${e.thread.length ? `<div class="prior muted">Thread: ${e.thread.length} other message(s) · ${e.thread.filter((t) => t.status === "logged").length} already logged</div>` : ""}
     <div class="card logbox" style="margin-top:12px">
-      <h3>Log time <span class="muted small">(suggested ${hrs(e.suggested_tenths)} from length)</span></h3>
+      <h3>Log time <span class="muted small">(suggested ${hrs(e.suggested_tenths)} from length)</span>
+        ${AI.enabled ? `<button type="button" class="ai-btn" id="aiSuggest" style="float:right">✨ Suggest</button>` : ""}</h3>
+      <div id="aiOut"></div>
       <div class="chips" id="chips">${chips}<input id="customH" type="number" step="0.1" min="0.1" placeholder="other" style="width:80px"></div>
       <div class="row" style="margin-bottom:8px">
         <button type="button" class="mic" id="mic">● Dictate</button>
@@ -126,11 +209,35 @@ function renderDetail() {
   $("#polish").onclick = async () => {
     const t = $("#narr").value.trim(); if (!t) return;
     $("#polish").disabled = true;
-    try { $("#raw").textContent = "Original: " + t; $("#narr").value = (await api("/api/polish", { method: "POST", body: { text: t, email_id: e.id, client_id: +$("#dClient").value || null } })).narrative; }
+    try { $("#raw").textContent = "Original: " + t; const r = await api("/api/polish", { method: "POST", body: { text: t, email_id: e.id, client_id: +$("#dClient").value || null } }); $("#narr").value = r.narrative; if (r.tenths) setTenths(r.tenths); }
     finally { $("#polish").disabled = false; }
   };
   $("#mic").onclick = toggleRecording;
+  if ($("#aiSuggest")) $("#aiSuggest").onclick = aiSuggest;
   $("#narr").onkeydown = (ev) => { if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") saveEntry(); };
+}
+
+function setTenths(t) {
+  selTenths = t;
+  const chip = $(`.chip[data-t="${t}"]`);
+  $$(".chip").forEach((c) => c.classList.toggle("on", c === chip));
+  $("#customH").value = chip ? "" : hrs(t);
+}
+
+async function aiSuggest() {
+  const b = $("#aiSuggest"); b.disabled = true; b.textContent = "✨ Thinking…";
+  try {
+    const r = await api(`/api/ai/suggest/${current.id}`, { method: "POST" });
+    if (r.client_id && !$("#dClient").value) { $("#dClient").value = r.client_id; fillMatters($("#dMatter"), r.client_id); }
+    if (r.matter_id && $("#dClient").value == r.client_id) $("#dMatter").value = r.matter_id;
+    setTenths(r.tenths);
+    if (r.narrative) $("#narr").value = r.narrative;
+    if (r.task_code) $("#dTask").value = r.task_code;
+    if (r.activity_code) $("#dAct").value = r.activity_code;
+    if (r.task_code || r.activity_code) $("details", $("#detail")).open = true;
+    $("#aiOut").innerHTML = `<div class="ai-note">${r.billable ? "" : "<b>Looks non-billable.</b> "}${esc(r.summary)}${r.reason ? `<br><span class="small">${esc(r.reason)}</span>` : ""}<br><span class="small">AI draft — review before saving.</span></div>`;
+  } catch (err) { toast(err.message, 5000); }
+  finally { b.disabled = false; b.textContent = "✨ Suggest"; }
 }
 
 async function assignEmail() {
@@ -160,6 +267,7 @@ async function saveEntry() {
 }
 
 async function advance() {
+  loadFolders();
   const idx = emails.findIndex((x) => x.id === current.id);
   await loadEmails();
   const next = emails[Math.min(idx, emails.length - 1)];
@@ -190,6 +298,7 @@ async function toggleRecording() {
       const r = await api("/api/transcribe", { method: "POST", body: fd });
       $("#raw").textContent = "Heard: " + r.text; $("#raw").dataset.text = r.text;
       const n = $("#narr"); n.value = n.value.trim() ? n.value.trim() + " " + r.narrative : r.narrative; n.focus();
+      if (r.tenths) setTenths(r.tenths);
     } catch (err) { toast(err.message, 4000); }
     finally { btn.disabled = false; btn.textContent = "● Dictate"; }
   };
@@ -225,6 +334,33 @@ $("#tRows").addEventListener("click", async (ev) => {
   if (del && confirm("Delete this time entry?")) { await api("/api/entries/" + del, { method: "DELETE" }); loadEntries(); }
 });
 $("#tManual").onclick = () => editEntry(null);
+let review = null;
+$("#tReview").onclick = async () => {
+  const b = $("#tReview"); b.disabled = true; b.textContent = "✨ Reviewing…";
+  try {
+    review = await api("/api/ai/review", { method: "POST", body: { client_id: +$("#tClient").value || null, start: $("#tStart").value || null, end: $("#tEnd").value || null } });
+    renderReview();
+  } catch (err) { toast(err.message, 5000); }
+  finally { b.disabled = false; b.textContent = "✨ Pre-bill review"; }
+};
+function renderReview() {
+  const out = $("#tReviewOut"); out.classList.remove("hidden");
+  const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
+  out.innerHTML = `<h3>✨ Pre-bill review <button class="icon" style="float:right" onclick="this.closest('.review').classList.add('hidden')">✕</button></h3>
+    <div class="small">${esc(review.summary)} <span class="muted">AI draft — you decide what changes.</span></div>
+    ${review.items.length ? review.items.map((i) => { const e = byId[i.id]; return `<div class="ri">
+      <span class="issue">${esc((i.issue || "").replace("_", " "))}</span>${e ? `${esc(e.work_date)} · ${hrs(e.tenths)}h · <i>${esc(e.narrative)}</i>` : "#" + i.id}
+      <div>${esc(i.note)}</div>
+      ${i.suggested_narrative && e && !e.invoice_id ? `<div class="row" style="margin-top:4px"><span class="small">→ ${esc(i.suggested_narrative)}</span> <button class="ghost" data-apply="${i.id}">Use this</button></div>` : ""}
+    </div>`; }).join("") : `<div class="ri ok-text">No issues found.</div>`}`;
+}
+$("#tReviewOut").addEventListener("click", async (ev) => {
+  const id = ev.target.dataset.apply; if (!id) return;
+  const e = entries.find((x) => x.id == id), i = review.items.find((x) => x.id == id);
+  await api("/api/entries/" + id, { method: "PUT", body: { client_id: e.client_id, matter_id: e.matter_id, work_date: e.work_date, tenths: e.tenths,
+    narrative: i.suggested_narrative, task_code: e.task_code, activity_code: e.activity_code } });
+  i.suggested_narrative = null; toast("Narrative updated"); await loadEntries(); renderReview();
+});
 
 function editEntry(e) {
   const dlg = $("#entryDlg"), f = $("#entryForm");
@@ -308,15 +444,70 @@ $("#invRows").addEventListener("click", async (ev) => {
   if (id && confirm("Void this invoice? Its time entries go back to unbilled.")) { await api("/api/invoices/" + id, { method: "DELETE" }); loadInvoices(); loadClients(); }
 });
 
+// ---------- settings ----------
+let msPoll = null;
+async function loadSettings() {
+  const s = await api("/api/settings");
+  const m = s.mail, ms = s.microsoft, a = s.ai;
+  const dl = (rows) => `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  $("#settingsBody").innerHTML = `
+    <div class="card"><h2>Mail</h2>${dl([
+      ["Server", esc(m.host || "not set")], ["Account", esc(m.user || "not set")], ["Sign-in", esc(m.auth)],
+      ["Folders synced", m.folders_mode === "auto" ? "Automatic: Inbox, Sent and client/matter folders (change per folder with ⚙)" : esc(m.folders_mode)],
+      ["First sync window", esc(m.since_days) + " days"], ["Polling", "every " + esc(m.poll_seconds) + " s"],
+      ["Last sync", m.sync.last_error ? `<span class="warn-text">${esc(m.sync.last_error)}</span>` : esc(m.sync.last_run || "never") + (m.sync.folders_synced ? ` · ${m.sync.folders_synced} folders` : "")]])}
+      ${ms.enabled ? `<div id="msBox">${ms.connected ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
+        : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Set MS_CLIENT_ID to connect a Microsoft 365 / Outlook.com mailbox.</span>`}</div>` : ""}
+    </div>
+    <div class="card"><h2>Folder → client mapping</h2>${dl([
+      ["Pattern", `<code>${esc(s.folders.pattern)}</code>`],
+      ["Unknown names", s.folders.auto_create ? "Create the client / matter automatically" : "Ignore (map manually)"]])}
+      <div class="small muted">Example: a folder <code>Clients/Acme Logistics/Warehouse lease</code> tags its email to client “Acme Logistics”, matter “Warehouse lease”. Sub-folders inherit. Outlook folders nested under Inbox work too.</div>
+    </div>
+    <div class="card"><h2>AI ${a.enabled ? '<span class="ok-text small">● on</span>' : '<span class="muted small">off</span>'}</h2>${dl([
+      ["Provider", esc(a.provider_label || a.provider || "none")], ["Model", esc(a.model || "—")],
+      ["Redaction", a.redact ? "Email addresses, phone and account numbers masked before sending" : "Off"],
+      ["Max text per call", esc(a.max_chars) + " characters"],
+      ["Last 30 days", `${a.calls_30d} calls · ${(a.chars_30d || 0).toLocaleString()} characters sent`],
+      ...(a.disabled_reason ? [["Status", `<span class="warn-text">${esc(a.disabled_reason)}</span>`]] : [])])}
+      <button class="ghost" onclick="$('#aiDlg').showModal()">Read the AI data policy</button>
+    </div>`;
+  $("#msConn")?.addEventListener("click", msConnect);
+  $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect the Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); loadSettings(); } });
+}
+async function msConnect() {
+  try {
+    const r = await api("/api/oauth/ms/start", { method: "POST" });
+    $("#msBox").innerHTML = `<div>Open <a href="${esc(r.verification_uri)}" target="_blank" rel="noopener">${esc(r.verification_uri)}</a> and enter:</div><div class="devcode">${esc(r.user_code)}</div><div class="small muted">Waiting for sign-in…</div>`;
+    clearInterval(msPoll);
+    msPoll = setInterval(async () => {
+      const st = await api("/api/oauth/ms/status");
+      if (st.state === "connected" || st.state === "error") { clearInterval(msPoll); if (st.state === "error") toast(st.error, 6000); else toast("Microsoft account connected"); loadSettings(); }
+    }, 3000);
+  } catch (err) { toast(err.message, 6000); }
+}
+$("#aiBadge").onclick = () => $("#aiDlg").showModal();
+function applyAI(a) {
+  AI = a || { enabled: false };
+  const b = $("#aiBadge");
+  b.textContent = AI.enabled ? "AI: " + (AI.local ? "internal" : (AI.provider_label || AI.provider)) : "AI off";
+  b.classList.toggle("off", !AI.enabled);
+  $("#tReview").classList.toggle("hidden", !AI.enabled);
+  $("#aiDlgStatus").innerHTML = AI.enabled
+    ? `<div class="ai-note">Connected: <b>${esc(AI.provider_label)}</b> · model <code>${esc(AI.model)}</code>${AI.redact ? " · redaction on" : ""}</div>`
+    : `<div class="ai-note">AI is off. ${esc(AI.disabled_reason || "")}</div>`;
+}
+
 // ---------- sync / login / boot ----------
 $("#syncBtn").onclick = async () => {
   $("#syncBtn").disabled = true;
-  try { const r = await api("/api/sync", { method: "POST" }); toast(`Imported ${r.imported} new`); loadEmails(); }
+  try { const r = await api("/api/sync", { method: "POST" }); toast(`Imported ${r.imported} new`); loadFolders(); loadEmails(); }
   catch (err) { toast(err.message, 5000); } finally { $("#syncBtn").disabled = false; refreshStatus(); }
 };
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
+    applyAI(s.ai);
     $("#syncStatus").textContent = s.imap.last_error ? "IMAP error" : s.imap.last_run ? "Synced " + new Date(s.imap.last_run).toLocaleTimeString() : "";
     $("#syncStatus").title = s.imap.last_error || "";
   } catch {}
@@ -329,8 +520,9 @@ $("#loginForm").onsubmit = async (ev) => {
 
 async function boot() {
   await loadClients();
+  await refreshStatus();
+  loadFolders();
   await loadEmails();
-  refreshStatus();
 }
-setInterval(() => { if ($("#tab-inbox").classList.contains("active") && !document.hidden) { loadEmails(); refreshStatus(); } }, 60000);
+setInterval(() => { if ($("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(); loadEmails(); refreshStatus(); } }, 60000);
 boot().catch(() => {});

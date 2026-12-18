@@ -1,13 +1,13 @@
 # PointOne
 
-Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter, and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file.
+Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
 
-![Inbox: an email tagged to a client and matter, with time and a dictated narrative ready to save](docs/screenshots/inbox.png)
+![Inbox: folders on the left, an email filed under a client folder, with time and a narrative ready to save](docs/screenshots/inbox.png)
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/time.png" alt="Unbilled time entries with totals"><br><sub><b>Time</b> — unbilled entries, edit, manual entries, CSV export</sub></td>
-<td width="50%"><img src="docs/screenshots/clients.png" alt="Clients with matters, rates and email rules"><br><sub><b>Clients</b> — matters, rate overrides and email-matching rules</sub></td>
+<td width="50%"><img src="docs/screenshots/time.png" alt="Unbilled time with an AI pre-bill review"><br><sub><b>Time</b> — unbilled entries, optional AI pre-bill review, CSV export</sub></td>
+<td width="50%"><img src="docs/screenshots/settings.png" alt="Settings: mail, folder mapping, AI policy"><br><sub><b>Settings</b> — mail connection, folder mapping, AI status</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter"><br><sub><b>Invoice</b> — grouped by matter; print to PDF or export LEDES</sub></td>
@@ -22,33 +22,123 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 ## Workflow
 
-1. **Inbox → To bill** lists new inbound and sent mail, already tagged by client when a rule matches.
-2. Pick a time chip. Writing a long email suggests more time than reading a short one. Then tap **● Dictate**, talk, and tap **■ Stop**.
-3. Whisper transcribes on the server. If Ollama is set up, it rewrites the note as a billing line ("Review and respond to correspondence from B. Jones re: lease amendment.").
+1. **Folders** on the left mirror the mailbox. Client and matter folders show a green dot and their counts of emails still to bill.
+2. **Inbox → To bill** lists new inbound and sent mail, already tagged by folder or by sender rule.
+3. Pick a time chip, or say it while dictating ("…point three"). Tap **● Dictate**, talk, then **■ Stop**. Whisper transcribes on your server.
 4. **Save** (⌘/Ctrl+Enter) records the entry and moves to the next email. **Not billable** dismisses the email.
 5. **Invoices** turns unbilled time for a client (one matter or all) into an invoice. Use View/PDF to print it or LEDES to e-bill.
 
-Unassigned email: choose the client, set *Always: @acme.com*, and press **Assign**. That saves a rule and tags all other untagged mail from that domain.
+## Folders as client and matter placeholders
+
+Name folders after clients and matters, and PointOne tags everything filed there:
+
+```
+Clients/                         FOLDER_PATTERN=Clients/{client}/{matter}
+  Acme Logistics/                → client "Acme Logistics"
+    Warehouse lease/             → client "Acme Logistics", matter "Warehouse lease"
+      Correspondence/            → same (sub-folders inherit)
+  Müller GmbH/                   → client "Müller GmbH"
+```
+
+- **Several layouts:** separate patterns with `;`, for example `Clients/{client}/{matter}; Matters/{client} - {matter}`. Placeholders can sit inside one folder name (`{client} - {matter}`). The matter part is optional.
+- **Outlook habits:** folders nested under the Inbox (`Inbox/Clients/…`) match too.
+- **Unknown names:** clients and matters that don't exist yet are created automatically (`FOLDER_AUTO_CREATE=1`). Existing ones match by name or code, ignoring case.
+- **Precedence:** a folder beats an address rule, because filing is a deliberate choice. When the attorney moves an email from the Inbox into a client folder in Outlook, PointOne follows it and re-tags it (unless it's already billed). It never creates a duplicate.
+- **Other folders:** any folder can be mapped by hand (⚙ next to it), including ones that don't follow the pattern.
+
+<img src="docs/screenshots/folder-dialog.png" width="70%" alt="Mapping a folder to a client by hand">
+
+### What gets synced
+`IMAP_FOLDERS=auto` (the default) syncs the Inbox, Sent, and every client or matter folder. Junk, Deleted Items, Drafts, Archive, Outbox, Calendar, Contacts, Conversation History and Sync Issues are skipped. The ⚙ dialog turns syncing on or off for any folder.
+
+## Outlook / Microsoft 365 / Exchange
+
+PointOne is tested against the folder conventions of Exchange, Microsoft 365, Outlook.com, Gmail and Dovecot:
+
+- **Folder names with special characters**, such as `Müller GmbH`, `Okafor & Co`, quotes or non-Latin scripts (the IMAP "modified UTF-7" encoding).
+- **Any hierarchy delimiter** (`/` or `.`), names sent as quoted strings or literals, and folders that exist only to hold others (`\Noselect`).
+- **Special folders recognized by their flags first**, with a fallback to their names: `Sent Items`, `Deleted Items`, `Junk Email`, and localized versions like `Gesendete Elemente`.
+- **Outlook's quoted-reply markers** ("From: … Sent: …" and the underscore line) are stripped from previews and time suggestions.
+- **Read-only access throughout:** folders are opened read-only and messages fetched without being marked read.
+
+**Signing in to Microsoft 365 / Outlook.com** requires OAuth2, because Microsoft has turned off password sign-in for IMAP:
+
+1. In Microsoft Entra ID, go to **App registrations → New registration**. Under **Authentication**, set **Allow public client flows** to *Yes*.
+2. Under **API permissions**, add the delegated permission **IMAP.AccessAsUser.All** (Office 365 Exchange Online), plus `offline_access`, then grant consent.
+3. In `.env`, set `IMAP_AUTH=xoauth2_ms`, `MS_CLIENT_ID=<application id>` and `IMAP_USER=<mailbox address>`. For Outlook.com accounts, also set `MS_TENANT=consumers`.
+4. In PointOne, go to **Settings → Connect Microsoft account**, open the link, enter the code and sign in. PointOne keeps the refresh token in its local database and renews it automatically.
+
+On-premises Exchange with IMAP enabled works with `IMAP_AUTH=password`.
+
+## AI (optional, off by default)
+
+> ### ⚠️ Data policy — read before enabling
+> Client email and billing records are **privileged and confidential**. PointOne will only talk to an AI model that you configure, only when someone presses an AI button, and only after you set `AI_POLICY_ACK=no-training-confirmed`.
+>
+> **Use only:**
+> - **Internal models** running on hardware you control (Ollama, vLLM, LM Studio, llama.cpp), or
+> - **Paid commercial APIs** whose contract states that your prompts and outputs are **not used to train or improve models**, preferably with zero data retention.
+>
+> **Never use** free tiers, trial or personal keys, consumer chat apps, browser extensions, or any public or "learning" service that may store, review or train on what you send. Free and paid tiers from the *same vendor* often have different terms.
+>
+> Before enabling a provider: read its **current** data-use terms, sign its data processing addendum (DPA) or business terms where offered, request zero data retention if available, and confirm it meets your professional-responsibility duties (confidentiality, competence, client consent where required — e.g. ABA Formal Opinion 512 and your state bar's guidance). Treat AI output as a draft: the attorney reviews every entry before it is saved or billed.
+
+<img src="docs/screenshots/ai-policy.png" width="70%" alt="The AI data policy shown in the app">
+
+### Examples of providers that fit the policy
+
+The terms below were checked in December 2026. They change, so verify them yourself before relying on them.
+
+| Kind | Examples | What their terms say |
+|---|---|---|
+| **Internal (best)** | Ollama, vLLM, LM Studio with open-weight models (Llama, Qwen, Mistral, Gemma) | Data never leaves your server. |
+| Paid API | **OpenAI API** (`AI_PROVIDER=openai`) | API data isn't used to train or improve models unless you opt in. Abuse-monitoring logs are kept up to 30 days by default; Zero Data Retention needs OpenAI's approval. PointOne sends `store: false`. |
+| Paid API | **Anthropic API** (`anthropic`) | The commercial terms forbid training on customer content from paid services. |
+| Paid cloud | **Azure OpenAI / Azure AI Foundry** (`azure_openai`) | Prompts and completions aren't used to train models and aren't available to OpenAI. Prompts may be kept up to 30 days for abuse monitoring unless you get an exemption. |
+| Paid cloud | **Amazon Bedrock** (through an OpenAI-compatible gateway, `openai_compatible`) | Bedrock doesn't store or log prompts, train on them, or share them with model providers. Some newer models have their own data-sharing terms, so check each model. |
+| Paid cloud | **Google Gemini API, paid tier** | Paid usage isn't used to improve Google products; prompts are logged briefly for abuse detection. **The free tier and AI Studio are used for training, so never use them.** |
+
+**Do not use:** ChatGPT, Claude.ai, Gemini or Copilot consumer apps; any free API quota; "playground" keys; unknown third-party wrappers.
+
+### What the AI does in PointOne
+
+| Feature | Where | What is sent |
+|---|---|---|
+| **✨ Suggest** | Email panel | This email's text (up to `AI_MAX_CHARS`), subject and folder, plus your client and matter names. Returns: billable or not and why, client and matter, time in tenths, narrative, and optional UTBMS codes. It fills in the form; nothing is saved until you press Save. |
+| **Narrative polish** | Dictation / Polish text | The dictated note and email subject. Returns a clean narrative, plus the time if you said it ("point three", "twenty minutes"). |
+| **✨ Pre-bill review** | Time tab | Unbilled narratives with their dates and hours. Flags vague, block-billed, duplicate, excessive or administrative entries and suggests better wording. You choose what to apply. |
+
+Safeguards:
+- **Redaction:** email addresses, phone numbers and long account-style numbers are masked before sending. This is on by default for anything except internal models (`AI_REDACT`).
+- **Audit log:** every call is recorded with its feature, provider, model and size, never the content. Totals appear in Settings.
+- **Visible status:** the header badge shows which provider is active, and clicking it shows the policy.
+
+### Other ways AI could help (ideas for later versions)
+- **Missed-time finder:** at the end of the day, list sent emails, meetings and documents with no time entry.
+- **Thread rollup:** one entry for a whole back-and-forth instead of one per message.
+- **Billing-guideline checks:** compare entries against each client's outside-counsel guidelines (task limits, banned phrases, rate caps).
+- **Matter summaries:** a running summary of each matter drawn from its folder, for status reports and invoice cover letters.
+- **Suggested filing:** propose which client folder an Inbox email belongs in.
+- **Smart rules:** learn sender-to-client rules from the attorney's corrections, without sending data anywhere.
 
 ## Deploy
 
 ```bash
-cp .env.example .env    # fill in IMAP + firm details; openssl rand -hex 32 for SECRET_KEY
+cp .env.example .env           # fill in IMAP + firm details; openssl rand -hex 32 for SECRET_KEY
 docker compose up -d --build   # data is kept in ./data next to the compose file
-# optional narrative polishing with a local LLM:
-#   set OLLAMA_URL=http://pointone-ollama:11434 in .env, then
+# optional internal model for AI:
 docker compose --profile llm up -d
 docker exec pointone-ollama ollama pull llama3.2:3b
 ```
 
-Open `http://<server>:8787`. **Dictation needs HTTPS**, because browsers only allow the mic on secure origins, so put it behind a reverse proxy with TLS (Caddy, Traefik, nginx, a tunnel) or open it on localhost. For a quick LAN test over plain http, set `COOKIE_SECURE=0`.
+Open `http://<server>:8787`. **Dictation needs HTTPS**, because browsers only allow the microphone on secure origins. Put PointOne behind a reverse proxy with TLS (Caddy, Traefik, nginx, a tunnel) or open it on localhost. For a quick LAN test over plain http, set `COOKIE_SECURE=0`.
 
 On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/data/models`. That first call takes a minute; after that, a 15-second note transcribes in a few seconds on CPU.
 
 ### Mail provider notes
-- **Gmail / Google Workspace:** turn on 2FA, create an App Password, and use `IMAP_FOLDERS=INBOX,[Gmail]/Sent Mail`.
-- **Microsoft 365:** basic-auth IMAP is disabled tenant-wide, so this needs OAuth2 (XOAUTH2). That is the next feature to add; see below.
-- **Others (Fastmail, IONOS, cPanel hosts):** use the regular IMAP password or an app password.
+- **Microsoft 365 / Outlook.com:** OAuth2 (see above).
+- **Gmail / Google Workspace:** turn on 2FA, create an App Password, and keep `IMAP_FOLDERS=auto` (Sent is `[Gmail]/Sent Mail`). Labels appear as folders, so a `Clients/Acme` label works as a placeholder.
+- **Others (Fastmail, IONOS, cPanel hosts, on-premises Exchange):** use the regular IMAP password or an app password.
 
 ## Data model
 
@@ -56,24 +146,25 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 |---|---|
 | `clients` | name, code (LEDES CLIENT_ID), default rate |
 | `matters` | per client: name, firm number, client's matter id, rate override |
+| `folders` | server name (raw and decoded), type (inbox, sent, junk…), sync override, mapped client and matter, and how the mapping was set (pattern or manual) |
 | `match_rules` | `jane@acme.com` or `@acme.com` → client (+ optional matter) |
-| `emails` | IMAP copy: headers, text body, direction in/out, thread key, client/matter, status new/logged/ignored |
+| `emails` | IMAP copy: headers, text body, folder, direction in/out, thread key, client/matter, status new/logged/ignored |
 | `time_entries` | client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
 | `invoices` | number `YYYY-NNNN`, client, optional matter, period, total. Voiding returns its entries to unbilled. |
+| `ai_log` | time, feature, provider, model, characters sent, success. No content. |
 
 The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`. It is stored on each entry, so a later rate change doesn't alter time already logged. Entries on an invoice are locked until that invoice is voided.
 
 ## Privacy
 
-Everything runs on your own server: SQLite, Whisper, Ollama. No email text or audio goes to a third party. Audio is deleted right after transcription, and only the text is kept. The UI requires `APP_PASSWORD`. Back up `/data/pointone.db`, because it holds the billing records.
-
-## Next steps
-- OAuth2 / XOAUTH2 for Microsoft 365 and Google
-- IMAP IDLE for instant arrival (currently polls every 2 min)
-- Multiple timekeepers (attorney + paralegal) with per-person rates
-- Push entries to Clio / QuickBooks instead of invoicing here
-- Thread-level logging (one entry covering a whole back-and-forth)
+SQLite and Whisper always run on your own server. Email text leaves it only if you enable a cloud AI provider, and then only for the AI action you press. Audio is deleted right after transcription; only the text is kept. The UI requires `APP_PASSWORD`. Back up `./data/pointone.db`, because it holds the billing records and the Microsoft refresh token.
 
 ## Prebuilt images
 
 Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`, which publishes `ghcr.io/<owner>/pointone` for amd64 and arm64. To use it instead of building locally, set `POINTONE_IMAGE=ghcr.io/<owner>/pointone:latest` and run `docker compose pull && docker compose up -d`.
+
+## Roadmap
+- IMAP IDLE for instant arrival (currently polls every 2 minutes)
+- Multiple timekeepers (attorney + paralegal) with per-person rates
+- Push entries to Clio / QuickBooks instead of invoicing here
+- The AI ideas listed above

@@ -92,6 +92,41 @@ CREATE TABLE IF NOT EXISTS time_entries (
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS entries_unbilled ON time_entries(client_id, invoice_id, work_date);
+
+-- One row per IMAP folder. raw_name is the server's (modified UTF-7) name used for SELECT;
+-- path is the decoded name with the server's delimiter normalised to "/".
+CREATE TABLE IF NOT EXISTS folders (
+    id          INTEGER PRIMARY KEY,
+    raw_name    TEXT NOT NULL UNIQUE,
+    path        TEXT NOT NULL,
+    delimiter   TEXT,
+    flags       TEXT,
+    special     TEXT NOT NULL DEFAULT 'other',  -- inbox|sent|drafts|junk|trash|archive|system|other
+    selectable  INTEGER NOT NULL DEFAULT 1,
+    sync        INTEGER,                        -- NULL = automatic, 0/1 = user override
+    client_id   INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    matter_id   INTEGER REFERENCES matters(id) ON DELETE SET NULL,
+    map_source  TEXT,                           -- pattern | manual | NULL
+    last_seen   TEXT
+);
+CREATE INDEX IF NOT EXISTS emails_folder ON emails(folder, status);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- What was sent to an AI provider (never the content itself).
+CREATE TABLE IF NOT EXISTS ai_log (
+    id         INTEGER PRIMARY KEY,
+    at         TEXT NOT NULL DEFAULT (datetime('now')),
+    feature    TEXT NOT NULL,
+    provider   TEXT NOT NULL,
+    model      TEXT,
+    chars_sent INTEGER NOT NULL DEFAULT 0,
+    ok         INTEGER NOT NULL,
+    error      TEXT
+);
 """
 
 
@@ -132,6 +167,19 @@ def execute(sql: str, args=()) -> int:
         return cur.lastrowid
     finally:
         conn.close()
+
+
+def get_setting(key: str, default=None):
+    row = query("SELECT value FROM settings WHERE key=?", (key,), one=True)
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value) -> None:
+    if value is None:
+        execute("DELETE FROM settings WHERE key=?", (key,))
+    else:
+        execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(value)))
 
 
 def amount_cents(tenths: int, rate_cents: int) -> int:

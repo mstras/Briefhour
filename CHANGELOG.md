@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.0 — 2026-12-17
+
+### Outlook / Microsoft 365
+- Microsoft 365 and Outlook.com sign-in via OAuth2 (device code, SASL XOAUTH2); refresh token stored locally and rotated
+- Full folder support: modified UTF-7 names (accents, `&`, non-Latin), any delimiter, literals, `\Noselect`
+- Special folders by flag or name (Sent Items, Deleted Items, Junk Email, localized names); Calendar, Contacts, Outbox,
+  Conversation History, Sync Issues are never synced
+- Outlook reply markers ("From: … Sent: …") stripped from previews
+- Folders opened with EXAMINE; messages fetched with BODY.PEEK (mailbox is never changed)
+
+### Folders as client/matter placeholders
+- `FOLDER_PATTERN` (e.g. `Clients/{client}/{matter}`; several patterns with `;`), sub-folders inherit, Inbox-nested works
+- Clients/matters auto-created from folder names (`FOLDER_AUTO_CREATE`)
+- Folder mapping beats sender rules; moving an email into a client folder re-tags it without duplicates
+- Manual mapping and per-folder sync toggle (⚙)
+- `IMAP_FOLDERS=auto` syncs Inbox, Sent and client/matter folders
+
+### UI
+- Folder tree on the left with to-bill counts and client tags; folder picker on phones
+- Settings tab: mail connection, Microsoft sign-in, folder mapping, AI status
+
+### AI (optional, off by default)
+- Providers: Ollama/vLLM (internal), OpenAI API, Azure OpenAI, Anthropic API, OpenAI-compatible gateways
+- Hard gate: nothing is sent until `AI_POLICY_ACK=no-training-confirmed`; full data policy in README and the app
+- Redaction of emails/phones/account numbers (default on for non-local providers), per-call text limit, audit log without content
+- ✨ Suggest (billable?, client/matter, tenths, narrative, UTBMS codes) · narrative polish with spoken time ("point three")
+  · ✨ Pre-bill review (vague, block billing, duplicates, excessive, administrative)
+- Spoken time is also understood without AI
+
+
 ## 0.1.0 — 2026-12-17
 
 First release.

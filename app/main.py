@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import billing, db, dictation, imap_sync, matching
+from . import ai, billing, db, dictation, folders, imap_sync, matching, ms_oauth
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
@@ -74,9 +74,99 @@ def health():
 
 @app.get("/api/status")
 def status():
-    return {"imap": imap_sync.status, "ollama": bool(os.environ.get("OLLAMA_URL")),
+    return {"imap": imap_sync.status, "ai": ai.status(),
             "whisper_model": os.environ.get("WHISPER_MODEL", "base.en"),
             "auth_required": bool(APP_PASSWORD)}
+
+
+@app.get("/api/settings")
+def settings():
+    e = os.environ.get
+    return {
+        "mail": {"host": imap_sync._cfg()["host"], "user": e("IMAP_USER", ""),
+                 "auth": "Microsoft 365 / Outlook (OAuth2)" if ms_oauth.enabled() else "Password / app password",
+                 "folders_mode": e("IMAP_FOLDERS", "auto"), "since_days": e("IMAP_SINCE_DAYS", "14"),
+                 "poll_seconds": e("IMAP_POLL_SECONDS", "120"), "sync": imap_sync.status},
+        "microsoft": ms_oauth.status(),
+        "folders": {"pattern": e("FOLDER_PATTERN", "Clients/{client}/{matter}"),
+                    "auto_create": e("FOLDER_AUTO_CREATE", "1") == "1"},
+        "ai": {**ai.status(), "ack_phrase": ai.ACK_PHRASE, "providers": ai.PROVIDERS},
+    }
+
+
+# ---------- Microsoft 365 sign-in ----------
+@app.post("/api/oauth/ms/start")
+def ms_start():
+    try:
+        return ms_oauth.start()
+    except Exception as ex:
+        raise HTTPException(400, str(ex))
+
+
+@app.get("/api/oauth/ms/status")
+def ms_status():
+    return ms_oauth.status()
+
+
+@app.post("/api/oauth/ms/disconnect")
+def ms_disconnect():
+    ms_oauth.disconnect()
+    return {"ok": True}
+
+
+# ---------- folders ----------
+@app.get("/api/folders")
+def list_folders():
+    rows = db.query("SELECT f.*, c.name client_name, m.name matter_name FROM folders f "
+                    "LEFT JOIN clients c ON c.id=f.client_id LEFT JOIN matters m ON m.id=f.matter_id "
+                    "ORDER BY f.path COLLATE NOCASE")
+    counts = {r["folder"]: r for r in db.query(
+        "SELECT folder, SUM(status='new') new, COUNT(*) total FROM emails GROUP BY folder")}
+    for r in rows:
+        c = counts.get(r["path"], {})
+        r["new"], r["total"] = c.get("new") or 0, c.get("total") or 0
+        r["syncing"] = folders.should_sync(r)
+    known = {r["path"] for r in rows}
+    for path, c in counts.items():  # emails from folders not (yet) listed, e.g. before the first LIST
+        if path not in known:
+            rows.append({"id": None, "path": path, "special": "other", "new": c["new"], "total": c["total"],
+                         "syncing": True, "selectable": 1, "client_id": None, "matter_id": None, "map_source": None})
+    return rows
+
+
+@app.post("/api/folders/refresh")
+async def refresh_folders():
+    try:
+        rows = await run_in_threadpool(imap_sync.refresh_folders)
+    except Exception as ex:
+        raise HTTPException(502, f"Could not list folders: {ex}")
+    return {"folders": len(rows)}
+
+
+class FolderPatch(BaseModel):
+    client_id: int | None = None
+    matter_id: int | None = None
+    sync: bool | None = None
+    reset_sync: bool = False
+    clear_mapping: bool = False
+
+
+@app.patch("/api/folders/{fid}")
+def patch_folder(fid: int, p: FolderPatch):
+    f = db.query("SELECT * FROM folders WHERE id=?", (fid,), one=True)
+    if not f:
+        raise HTTPException(404)
+    sent = p.model_dump(exclude_unset=True)
+    if p.clear_mapping:
+        db.execute("UPDATE folders SET client_id=NULL, matter_id=NULL, map_source=NULL WHERE id=?", (fid,))
+    elif "client_id" in sent:
+        db.execute("UPDATE folders SET client_id=?, matter_id=?, map_source='manual' WHERE id=?",
+                   (p.client_id, p.matter_id if p.client_id else None, fid))
+    if p.reset_sync:
+        db.execute("UPDATE folders SET sync=NULL WHERE id=?", (fid,))
+    elif p.sync is not None:
+        db.execute("UPDATE folders SET sync=? WHERE id=?", (int(p.sync), fid))
+    return {"ok": True, "retagged": folders.apply_mapping_to_emails(f["path"])}
 
 
 @app.post("/api/sync")
@@ -183,13 +273,16 @@ def delete_rule(rid: int):
 
 
 # ---------- emails ----------
-EMAIL_COLS = ("e.id, e.direction, e.from_addr, e.from_name, e.to_addrs, e.subject, e.sent_at, e.snippet, "
+EMAIL_COLS = ("e.id, e.folder, e.direction, e.from_addr, e.from_name, e.to_addrs, e.subject, e.sent_at, e.snippet, "
               "e.word_count, e.status, e.client_id, e.matter_id, e.thread_key, c.name client_name, m.name matter_name")
 
 
 @app.get("/api/emails")
-def list_emails(status: str = "new", client_id: int | None = None, q: str = "", limit: int = 100, offset: int = 0):
+def list_emails(status: str = "new", client_id: int | None = None, folder: str = "", q: str = "",
+                limit: int = 100, offset: int = 0):
     where, args = [], []
+    if folder:
+        where.append("e.folder=?"); args.append(folder)
     if status != "all":
         where.append("e.status=?"); args.append(status)
     if client_id:
@@ -257,7 +350,9 @@ def transcribe(audio: UploadFile = File(...), email_id: int | None = Form(None),
             text = dictation.transcribe(tmp.name)
         except Exception as ex:
             raise HTTPException(500, f"Transcription failed: {ex}")
-    return {"text": text, "narrative": _polish(text, email_id) if polish else text}
+    if not polish:
+        return {"text": text, "narrative": text, "tenths": dictation.spoken_tenths(text), "ai": False}
+    return {"text": text, **_polish(text, email_id)}
 
 
 class PolishIn(BaseModel):
@@ -266,7 +361,7 @@ class PolishIn(BaseModel):
     client_id: int | None = None
 
 
-def _polish(text: str, email_id: int | None, client_id: int | None = None) -> str:
+def _polish(text: str, email_id: int | None, client_id: int | None = None) -> dict:
     subject, client = "", ""
     if email_id:
         e = db.query("SELECT e.subject, c.name FROM emails e LEFT JOIN clients c ON c.id=e.client_id WHERE e.id=?",
@@ -279,7 +374,43 @@ def _polish(text: str, email_id: int | None, client_id: int | None = None) -> st
 
 @app.post("/api/polish")
 def polish(body: PolishIn):
-    return {"narrative": _polish(body.text, body.email_id, body.client_id)}
+    return _polish(body.text, body.email_id, body.client_id)
+
+
+# ---------- AI ----------
+def _ai_guard():
+    if not ai.enabled():
+        raise HTTPException(403, "AI is disabled: " + (ai.status()["disabled_reason"] or ""))
+
+
+@app.post("/api/ai/suggest/{eid}")
+def ai_suggest(eid: int):
+    _ai_guard()
+    e = db.query("SELECT * FROM emails WHERE id=?", (eid,), one=True)
+    if not e:
+        raise HTTPException(404)
+    thread = db.query("SELECT COUNT(*) n FROM emails WHERE thread_key=? AND thread_key!='' AND id!=?",
+                      (e["thread_key"], eid), one=True)["n"]
+    try:
+        return ai.suggest_for_email(e, thread, list_clients())
+    except ai.AIError as ex:
+        raise HTTPException(502, str(ex))
+
+
+class ReviewIn(BaseModel):
+    client_id: int | None = None
+    start: str | None = None
+    end: str | None = None
+
+
+@app.post("/api/ai/review")
+def ai_review(body: ReviewIn):
+    _ai_guard()
+    rows = _entries(True, body.client_id, body.start, body.end)
+    try:
+        return ai.review_entries(rows)
+    except ai.AIError as ex:
+        raise HTTPException(502, str(ex))
 
 
 # ---------- time entries ----------
