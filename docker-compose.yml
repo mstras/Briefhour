@@ -1,0 +1,23 @@
+services:
+  pointone:
+    build: .
+    image: ${POINTONE_IMAGE:-pointone:latest}   # or ghcr.io/<owner>/pointone:latest from the release workflow
+    container_name: pointone
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8787:8000"
+    volumes:
+      - ./data:/data   # SQLite DB + Whisper model cache
+
+  # Optional: local LLM to turn dictation into polished billing narratives.
+  # CPU-only is fine for a 3B model (a few seconds per narrative).
+  # Start with: docker compose --profile llm up -d
+  # then once: docker exec pointone-ollama ollama pull llama3.2:3b
+  ollama:
+    image: ollama/ollama:latest
+    container_name: pointone-ollama
+    restart: unless-stopped
+    profiles: ["llm"]
+    volumes:
+      - ./ollama:/root/.ollama

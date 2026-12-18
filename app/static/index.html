@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PointOne</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark">.1</span>PointOne</div>
+  <nav>
+    <button data-tab="inbox" class="active">Inbox</button>
+    <button data-tab="time">Time</button>
+    <button data-tab="clients">Clients</button>
+    <button data-tab="invoices">Invoices</button>
+  </nav>
+  <div class="top-right"><span id="syncStatus" class="muted small"></span><button id="syncBtn" class="ghost">Sync</button></div>
+</header>
+
+<!-- INBOX -->
+<section id="tab-inbox" class="tab active">
+  <div class="inbox">
+    <aside class="list-pane">
+      <div class="filters">
+        <select id="fStatus">
+          <option value="new">To bill</option><option value="logged">Logged</option>
+          <option value="ignored">Not billable</option><option value="all">All</option>
+        </select>
+        <select id="fClient"><option value="">All clients</option></select>
+        <input id="fQ" type="search" placeholder="Search">
+      </div>
+      <ul id="emailList" class="email-list"></ul>
+    </aside>
+    <main class="detail-pane" id="detail"><div class="empty">Select an email to log time.</div></main>
+  </div>
+</section>
+
+<!-- TIME -->
+<section id="tab-time" class="tab">
+  <div class="toolbar">
+    <select id="tClient"><option value="">All clients</option></select>
+    <label><input type="checkbox" id="tUnbilled" checked> Unbilled only</label>
+    <input type="date" id="tStart"> <span class="muted">to</span> <input type="date" id="tEnd">
+    <button id="tManual">+ Manual entry</button>
+    <a id="tCsv" class="button ghost" href="#">Export CSV</a>
+  </div>
+  <div id="tSummary" class="summary"></div>
+  <table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Narrative</th><th class="num">Hrs</th><th class="num">Amount</th><th></th></tr></thead>
+    <tbody id="tRows"></tbody></table>
+</section>
+
+<!-- CLIENTS -->
+<section id="tab-clients" class="tab">
+  <form id="clientForm" class="card inline-form">
+    <strong>New client</strong>
+    <input name="name" placeholder="Client name" required>
+    <input name="code" placeholder="Code (e.g. ACME)">
+    <input name="rate" type="number" step="0.01" placeholder="Rate $/hr">
+    <input name="domain" placeholder="Email domain (acme.com)">
+    <button>Add</button>
+  </form>
+  <div id="clientCards"></div>
+</section>
+
+<!-- INVOICES -->
+<section id="tab-invoices" class="tab">
+  <form id="invForm" class="card inline-form">
+    <strong>Create invoice</strong>
+    <select name="client_id" id="iClient" required></select>
+    <select name="matter_id" id="iMatter"><option value="">All matters</option></select>
+    <input type="date" name="start" required> <input type="date" name="end" required>
+    <button>Create from unbilled time</button>
+  </form>
+  <table class="grid"><thead><tr><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th></th></tr></thead>
+    <tbody id="invRows"></tbody></table>
+</section>
+
+<!-- entry editor -->
+<dialog id="entryDlg">
+  <form method="dialog" id="entryForm">
+    <h3 id="entryTitle">Time entry</h3>
+    <label>Client <select name="client_id" required></select></label>
+    <label>Matter <select name="matter_id"></select></label>
+    <div class="row">
+      <label>Date <input type="date" name="work_date" required></label>
+      <label>Hours <input type="number" name="hours" step="0.1" min="0.1" required></label>
+    </div>
+    <label>Narrative <textarea name="narrative" rows="3" required></textarea></label>
+    <div class="row">
+      <label>Task code <input name="task_code" placeholder="L120"></label>
+      <label>Activity code <input name="activity_code" placeholder="A106"></label>
+    </div>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok" id="entrySave">Save</button></div>
+  </form>
+</dialog>
+
+<!-- login -->
+<div id="login" class="overlay hidden">
+  <form id="loginForm" class="card">
+    <h3><span class="mark">.1</span>PointOne</h3>
+    <input type="password" name="password" placeholder="Password" autofocus required>
+    <button>Sign in</button>
+    <div id="loginErr" class="err"></div>
+  </form>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

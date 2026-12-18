@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Invoice {{ inv.number }} — {{ client.name }}</title>
+<style>
+  body { font: 11pt/1.45 Georgia, "Times New Roman", serif; color: #111; max-width: 8in; margin: 0.6in auto; padding: 0 0.3in; }
+  header { display: flex; justify-content: space-between; border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 18px; }
+  h1 { font-size: 18pt; margin: 0 0 4px; }
+  .muted { color: #555; white-space: pre-line; }
+  .meta td { padding: 1px 0 1px 14px; }
+  .meta td:first-child { color: #555; padding-left: 0; }
+  h2 { font-size: 12pt; margin: 22px 0 6px; border-bottom: 1px solid #bbb; padding-bottom: 3px; }
+  table.lines { width: 100%; border-collapse: collapse; }
+  table.lines th { text-align: left; font-size: 9.5pt; color: #555; border-bottom: 1px solid #ccc; padding: 4px 6px; }
+  table.lines td { vertical-align: top; padding: 5px 6px; border-bottom: 1px solid #eee; }
+  .num, table.lines th.num { text-align: right; white-space: nowrap; }
+  .totals { margin-top: 18px; margin-left: auto; width: 45%; }
+  .totals td { padding: 3px 6px; }
+  .totals tr.grand td { font-weight: bold; border-top: 2px solid #111; }
+  footer { margin-top: 28px; font-size: 9.5pt; color: #555; }
+  .print { position: fixed; top: 12px; right: 12px; font: 13px system-ui; padding: 6px 12px; }
+  @media print { .print { display: none; } body { margin: 0; } }
+</style>
+</head>
+<body>
+<button class="print" onclick="window.print()">Print / Save PDF</button>
+<header>
+  <div>
+    <h1>{{ firm.name }}</h1>
+    <div class="muted">{{ firm.address }}</div>
+    <div class="muted">{{ firm.phone }}{% if firm.phone and firm.email %} · {% endif %}{{ firm.email }}</div>
+  </div>
+  <table class="meta">
+    <tr><td>Invoice</td><td><strong>{{ inv.number }}</strong></td></tr>
+    <tr><td>Date</td><td>{{ inv.issued_date }}</td></tr>
+    <tr><td>Period</td><td>{{ inv.period_start }} – {{ inv.period_end }}</td></tr>
+    <tr><td>Terms</td><td>{{ firm.payment_terms }}</td></tr>
+  </table>
+</header>
+
+<div><strong>Bill to:</strong> {{ client.name }}</div>
+{% if client.address %}<div class="muted">{{ client.address }}</div>{% endif %}
+
+{% for matter, lines in groups.items() %}
+<h2>{{ matter }}{% if lines[0].matter_number %} ({{ lines[0].matter_number }}){% endif %}</h2>
+<table class="lines">
+  <tr><th style="width:12%">Date</th><th>Description</th><th class="num" style="width:9%">Hours</th><th class="num" style="width:11%">Rate</th><th class="num" style="width:13%">Amount</th></tr>
+  {% for ln in lines %}
+  <tr>
+    <td>{{ ln.work_date }}</td>
+    <td>{{ ln.narrative }}</td>
+    <td class="num">{{ ln.tenths | hours }}</td>
+    <td class="num">{{ ln.rate_cents | money }}</td>
+    <td class="num">{{ ln.amount_cents | money }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endfor %}
+
+<table class="totals">
+  <tr><td>Total hours</td><td class="num">{{ total_tenths | hours }}</td></tr>
+  <tr class="grand"><td>Amount due</td><td class="num">{{ inv.total_cents | money }}</td></tr>
+</table>
+
+<footer>Thank you. Please reference invoice {{ inv.number }} with your payment.</footer>
+</body>
+</html>
