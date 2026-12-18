@@ -958,7 +958,10 @@ function applyRole() {
   const vis = { inbox: can("inbox"), time: can("time.own") || can("time.view_all"), clients: can("clients.view"), invoices: can("invoices"), settings: true };
   $$("nav button").forEach((b) => b.classList.toggle("hidden", !vis[b.dataset.tab]));
   $("#syncBtn").classList.toggle("hidden", !can("inbox"));
-  $("#userChip").textContent = `${ME.name} · ${ME.role_label}`; $("#userChip").classList.remove("hidden");
+  const chip = $("#userChip"), full = document.createElement("span"), short = document.createElement("span");
+  full.className = "uc-full"; full.textContent = `${ME.name} · ${ME.role_label}`;
+  short.className = "uc-short"; short.textContent = (ME.timekeeper_id || ME.name.split(/\s+/).map((w) => w[0]).join("")).slice(0, 3).toUpperCase();
+  chip.replaceChildren(full, short); chip.setAttribute("aria-label", `My account: ${ME.name}, ${ME.role_label}`); chip.classList.remove("hidden");
   $("#tUser").classList.toggle("hidden", !can("time.view_all"));
   $("#clientForm").classList.toggle("hidden", !can("clients.manage"));
   $("#tCsv").classList.toggle("hidden", !can("export"));

@@ -87,6 +87,9 @@ dialog .row label { flex: 1; }
 @media (max-width: 760px) {
   nav button { padding: 6px 8px; }
   .brand, #syncStatus { display: none; }
+  nav { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  nav::-webkit-scrollbar { display: none; }
+  .top-right { flex: none; }
   .list-pane { width: 100%; }
   .inbox.show-detail .list-pane { display: none; }
   .inbox:not(.show-detail) .detail-pane { display: none; }
@@ -169,7 +172,14 @@ button.small, .button.small { font-size: 12px; padding: 3px 8px; }
 .client-card h3 .linkbtn { font-size: 12px; font-weight: 600; }
 
 /* accounts */
-.user-chip { font-size: 12.5px; padding: 4px 10px; }
+.user-chip { font-size: 12.5px; padding: 4px 10px; white-space: nowrap; }
+.user-chip .uc-short { display: none; }
+@media (max-width: 760px) {
+  .user-chip { padding: 0; width: 34px; height: 34px; border-radius: 50%; font-weight: 700; }
+  .user-chip .uc-full { display: none; }
+  .user-chip .uc-short { display: inline; }
+  nav button { padding: 6px 7px; }
+}
 .overlay .card input { width: 100%; }
 .mfa-setup img { width: 180px; height: 180px; display: block; margin: 8px auto; background: #fff; padding: 6px; border-radius: 8px; }
 .codes { font: 13px ui-monospace, monospace; columns: 2; background: var(--bg); padding: 8px 12px; border-radius: 8px; margin: 8px 0; }

@@ -6,11 +6,11 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/time.png" alt="Unbilled time with an AI pre-bill review"><br><sub><b>Time</b> — unbilled entries, optional AI pre-bill review, CSV export</sub></td>
-<td width="50%"><img src="docs/screenshots/settings.png" alt="Settings: mail, folder mapping, AI policy"><br><sub><b>Settings</b> — mail connection, folder mapping, AI status</sub></td>
+<td width="50%"><img src="docs/screenshots/time.png" alt="Everyone's unbilled time by timekeeper, with an AI pre-bill review"><br><sub><b>Time</b> — every timekeeper's unbilled entries, optional AI pre-bill review, exports</sub></td>
+<td width="50%"><img src="docs/screenshots/settings.png" alt="Settings: security checklist, users, mailbox, folders, AI, integrations"><br><sub><b>Settings</b> — security checklist, users, mailbox, folder mapping, AI, integrations</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter"><br><sub><b>Invoice</b> — grouped by matter; print to PDF or export LEDES</sub></td>
+<td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter with timekeepers"><br><sub><b>Invoice</b> — grouped by matter, with timekeepers; print to PDF or export LEDES</sub></td>
 <td width="50%">
 <img src="docs/screenshots/phone-inbox.png" width="48%" alt="Phone inbox">
 <img src="docs/screenshots/phone-log.png" width="48%" alt="Phone time entry"><br><sub><b>Phone</b> — log time and dictate on the go</sub>
@@ -45,8 +45,11 @@ Each person at the firm signs in with their own email and password, sees only th
 - **Upgrading from 0.1.0:** the existing password becomes the first administrator's (email from `ADMIN_EMAIL`, or `IMAP_USER`). Their mailbox settings, email, time and API tokens carry over.
 
 <table><tr>
+<td width="50%"><img src="docs/screenshots/login.png" alt="Sign-in with email and password"><br><sub><b>Sign-in</b> — each person's own email and password, then two-factor</sub></td>
 <td width="50%"><img src="docs/screenshots/mfa-setup.png" alt="Setting up two-factor"><br><sub><b>My account</b> — two-factor setup, password, sign-out</sub></td>
-<td width="50%"><img src="docs/screenshots/invoice.png" alt="Invoice with timekeeper initials and summary"><br><sub><b>Invoice</b> — per-line timekeeper and summary</sub></td>
+</tr><tr>
+<td width="50%"><img src="docs/screenshots/paralegal-inbox.png" alt="A paralegal's view: only their own mailbox, no Invoices tab"><br><sub><b>Paralegal view</b> — only their own mailbox; no invoices or firm-wide time</sub></td>
+<td width="50%"><img src="docs/screenshots/compliance.png" alt="Security checklist"><br><sub><b>Security checklist</b> — two-factor, encryption, retention, audit and backups at a glance</sub></td>
 </tr></table>
 
 ## Workflow
