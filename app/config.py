@@ -95,11 +95,15 @@ def _v_poll(v):
 
 FIELDS = {
     # Microsoft 365 / Outlook.com
+    "MS_SIGNIN_ENABLED": dict(section="microsoft", label="Offer Microsoft sign-in", default="1", check=_v_bool, kind="bool",
+                              help="Off: people can't choose Microsoft 365 / Outlook.com, and mailboxes already using it pause until it's back on."),
     "MS_CLIENT_ID": dict(section="microsoft", label="Application (client) ID", default="", check=_v_ms_client,
                          help="From your Entra app registration (public client flows on, IMAP.AccessAsUser.All delegated)."),
     "MS_TENANT": dict(section="microsoft", label="Tenant", default="organizations", check=_v_tenant,
                       help="organizations = work or school accounts; consumers = Outlook.com; or your tenant ID or domain."),
     # Google / Gmail
+    "GOOGLE_SIGNIN_ENABLED": dict(section="google", label="Offer Google sign-in", default="1", check=_v_bool, kind="bool",
+                                  help="Off: people can't choose Google / Gmail, and mailboxes already using it pause until it's back on."),
     "GOOGLE_CLIENT_ID": dict(section="google", label="Client ID", default="", check=_v_google_client,
                              help="Google Cloud → Google Auth Platform → Clients, type Web application."),
     "GOOGLE_CLIENT_SECRET": dict(section="google", label="Client secret", default="", check=_v_secret, secret=True,
@@ -181,6 +185,21 @@ def set_many(values: dict, clear: list[str] | tuple = ()) -> list[str]:
         db.set_setting(_PREFIX + k, None if v is None else (crypto.enc(v) if FIELDS[k].get("secret") else v))
         changed.append(k)
     return changed
+
+
+METHOD_SWITCH = {"xoauth2_ms": ("MS_SIGNIN_ENABLED", "Microsoft 365 / Outlook.com"),
+                 "xoauth2_google": ("GOOGLE_SIGNIN_ENABLED", "Google / Gmail")}
+
+
+def method_allowed(auth: str | None) -> bool:
+    """Whether the administrator offers this mailbox sign-in method. Password / app password is always available."""
+    sw = METHOD_SWITCH.get((auth or "password").lower())
+    return sw is None or get(sw[0]) == "1"
+
+
+def method_off_message(auth: str | None) -> str:
+    name = METHOD_SWITCH.get((auth or "").lower(), (None, "This sign-in"))[1]
+    return f"{name} sign-in has been turned off by your administrator. Choose another sign-in under Settings → My account."
 
 
 def describe() -> list[dict]:

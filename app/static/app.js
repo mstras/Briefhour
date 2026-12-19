@@ -762,6 +762,11 @@ function initAccount(ms) {
 }
 async function initMailbox() {
   const m = await api("/api/me/mailbox"), f = $("#mbForm");
+  // only the sign-in methods the administrator offers (a turned-off method stays visible only if it's still yours)
+  const METHODS = [["password", "IMAP password / app password", true], ["xoauth2_ms", "Microsoft 365 / Outlook.com", m.microsoft.allowed],
+    ["xoauth2_google", "Google / Gmail", m.google.allowed]];
+  f.auth.innerHTML = METHODS.filter(([v, , ok]) => ok || m.auth === v)
+    .map(([v, label, ok]) => `<option value="${v}" ${ok ? "" : "disabled"}>${label}${ok ? "" : " — turned off by your administrator"}</option>`).join("");
   for (const k of ["auth", "host", "port", "username", "folders_mode", "since_days"]) f[k].value = m[k] ?? "";
   f.active.checked = m.active;
   f.password.placeholder = m.password_set ? "•••••••• saved — leave blank to keep" : "app password";
@@ -774,7 +779,8 @@ async function initMailbox() {
   };
   f.auth.onchange = toggle; toggle();
   const st = m.status;
-  $("#mbStatus").innerHTML = !st.configured ? `<span class="warn-text">Not set up yet.</span>` : st.last_error ? `<span class="warn-text">Last sync failed: ${esc(st.last_error)}</span>`
+  $("#mbStatus").innerHTML = st.paused_reason ? `<span class="warn-text">Paused: ${esc(st.paused_reason)}</span>`
+    : !st.configured ? `<span class="warn-text">Not set up yet.</span>` : st.last_error ? `<span class="warn-text">Last sync failed: ${esc(st.last_error)}</span>`
     : `<span class="ok-text">●</span> Last sync ${esc(st.last_run || "pending")} · ${st.imported} messages imported`;
   f.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -794,12 +800,12 @@ function saveMailbox(f) {
 }
 function renderOAuth(m, f) {
   const ms = m.microsoft, g = m.google;
-  $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" ? "" : ms.connected && m.auth === "xoauth2_ms" ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
+  $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" || !ms.allowed ? "" : ms.connected && m.auth === "xoauth2_ms" ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
     : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">An administrator needs to set up Microsoft sign-in first (Settings → Mail setup).</span>`;
   $("#msConn")?.addEventListener("click", async () => { try { await saveMailbox(f); msConnect(); } catch (err) { toast(err.message, 5000); } });
   $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); initMailbox(); } });
   const sameAddr = (f.username.value || "").trim().toLowerCase() === (m.username || "").trim().toLowerCase();
-  $("#gBox").innerHTML = f.auth.value !== "xoauth2_google" ? "" : g.connected && m.auth === "xoauth2_google" && sameAddr
+  $("#gBox").innerHTML = f.auth.value !== "xoauth2_google" || !g.allowed ? "" : g.connected && m.auth === "xoauth2_google" && sameAddr
     ? `<span class="ok-text">● Google account connected</span> <button class="ghost" id="gDisc">Disconnect</button>`
     : g.configured ? `<button id="gConn" class="google-btn">Sign in with Google</button>
         <div class="small muted" style="margin-top:6px">Google will ask to allow full Gmail access — that's the only permission that covers IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.</div>`
@@ -831,8 +837,9 @@ async function initMailSetup() {
     const fs = d.fields.filter((f) => f.section === key);
     const ready = key === "microsoft" ? fs.find((f) => f.key === "MS_CLIENT_ID").is_set
       : key === "google" ? fs.find((f) => f.key === "GOOGLE_CLIENT_ID").is_set && fs.find((f) => f.key === "GOOGLE_CLIENT_SECRET").is_set : null;
+    const sw = fs.find((f) => f.key.endsWith("_SIGNIN_ENABLED")), offered = sw ? sw.value === "1" : null;
     return `<form class="mail-sec" data-sec="${key}">
-      <h3>${MAIL_SECTIONS[key][0]} ${ready === null ? "" : ready ? '<span class="ok-text small">● ready</span>' : '<span class="muted small">not set up</span>'}</h3>
+      <h3>${MAIL_SECTIONS[key][0]} ${ready === null ? "" : offered === false ? '<span class="muted small">○ turned off</span>' : ready ? '<span class="ok-text small">● ready</span>' : '<span class="muted small">not set up</span>'}</h3>
       <p class="small muted">${MAIL_SECTIONS[key][1]}</p>
       <div class="form-grid">${fs.map((f) => `<label>${esc(f.label)} ${src(f)}</label><div>${input(f)}<div class="small muted">${esc(f.help)}</div></div>`).join("")}
       ${key === "google" ? `<label>Redirect URI</label><div><code class="copyable">${esc(d.google_redirect_uri)}</code>
@@ -848,12 +855,15 @@ async function initMailSetup() {
     const fs = d.fields.filter((f) => f.section === form.dataset.sec), values = {}, clear = [];
     for (const f of fs) {
       const el = form.elements[f.key];
-      if (f.kind === "bool") { const v = el.checked ? "1" : "0"; if (v !== f.value || f.source !== "app") values[f.key] = v; }
+      if (f.kind === "bool") { const v = el.checked ? "1" : "0"; if (v !== f.value) values[f.key] = v; }
       else if (f.kind === "secret") { if (el.value) values[f.key] = el.value; }
       else if ((el.value || "") !== (f.value || "")) values[f.key] = el.value;
     }
     $$("[data-clear]", form).forEach((c) => c.checked && clear.push(c.dataset.clear));
     if (!Object.keys(values).length && !clear.length) return toast("Nothing changed");
+    const offKey = { microsoft: ["MS_SIGNIN_ENABLED", "xoauth2_ms", "Microsoft"], google: ["GOOGLE_SIGNIN_ENABLED", "xoauth2_google", "Google"] }[form.dataset.sec];
+    if (offKey && values[offKey[0]] === "0" && d.using[offKey[1]]
+        && !confirm(`${d.using[offKey[1]]} mailbox(es) use ${offKey[2]} sign-in. They'll stop syncing until you turn it back on or those people choose another sign-in. Their sign-in is kept. Continue?`)) return;
     const conn = form.dataset.sec === "google" ? d.mailboxes.google : form.dataset.sec === "microsoft" ? d.mailboxes.microsoft : 0;
     const idKey = form.dataset.sec === "google" ? ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] : ["MS_CLIENT_ID", "MS_TENANT"];
     if (conn && (idKey.some((k) => k in values) || clear.some((k) => idKey.includes(k)))

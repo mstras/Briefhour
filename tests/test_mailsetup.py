@@ -14,7 +14,7 @@ for k in ("IMAP_HOST", "IMAP_USER", "ALLOW_NO_PASSWORD", "MS_CLIENT_ID", "MS_TEN
 sys.path.insert(0, ROOT)
 from fastapi.testclient import TestClient
 from app.main import app
-from app import config, db, folders, google_oauth, imap_sync, matching, ms_oauth
+from app import config, crypto, db, folders, google_oauth, imap_sync, matching, ms_oauth
 
 MS_ID = "1b2c3d4e-0000-1111-2222-333344445555"
 G_ID = "1234-abc.apps.googleusercontent.com"
@@ -137,5 +137,43 @@ with client() as jane:
     assert rows and "MS_CLIENT_ID" in json.dumps(rows)
     assert "GOCSPX" not in json.dumps(db.query("SELECT * FROM audit_log")) and MS_ID not in json.dumps(rows)
     print("10 every change is in the audit trail by setting name, never value ✓")
+
+    # 11. turning Google or Microsoft sign-in off
+    from app import ms_oauth as MS
+    jane.put("/api/me/mailbox", json={"auth": "xoauth2_google", "host": "", "port": 993, "username": "jane@smithlaw.com",
+                                      "folders_mode": "auto", "since_days": 14, "active": True})
+    db.execute("UPDATE mailboxes SET google_refresh_token=? WHERE user_id=1", (crypto.enc("RT-keep"),))
+    d = jane.get("/api/admin/mail-setup").json()
+    assert field(d, "GOOGLE_SIGNIN_ENABLED")["value"] == "1" and d["using"]["xoauth2_google"] == 1
+    r = put(jane, {"GOOGLE_SIGNIN_ENABLED": "off"}).json(); assert r["changed"] == ["GOOGLE_SIGNIN_ENABLED"]
+    m = jane.get("/api/me/mailbox").json()
+    assert m["google"]["allowed"] is False and m["microsoft"]["allowed"] is True
+    assert "turned off by your administrator" in m["status"]["paused_reason"]
+    r = jane.post("/api/oauth/google/start"); assert r.status_code == 400 and "turned off" in r.json()["detail"]
+    assert all(mb["user_id"] != 1 for mb in imap_sync.mailboxes()), "paused mailbox is not polled"
+    try:
+        imap_sync.connect(db.query("SELECT * FROM mailboxes WHERE user_id=1", one=True)); raise AssertionError
+    except RuntimeError as ex:
+        assert "Google / Gmail sign-in has been turned off" in str(ex)
+    with client() as bob:
+        login(bob, "bob@smithlaw.com", "harbor violet anchor 7")
+        r = bob.put("/api/me/mailbox", json={"auth": "xoauth2_google", "host": "", "port": 993, "username": "bob@smithlaw.com",
+                                            "folders_mode": "auto", "since_days": 14, "active": True})
+        assert r.status_code == 400 and "turned off" in r.json()["detail"]
+        assert bob.put("/api/me/mailbox", json={"auth": "xoauth2_ms", "host": "", "port": 993, "username": "bob@smithlaw.com",
+                                               "folders_mode": "auto", "since_days": 14, "active": True}).status_code == 200
+    assert crypto.dec(db.query("SELECT google_refresh_token t FROM mailboxes WHERE user_id=1", one=True)["t"]) == "RT-keep"
+    put(jane, {"GOOGLE_SIGNIN_ENABLED": "1"})
+    assert jane.get("/api/me/mailbox").json()["status"]["paused_reason"] is None
+    assert any(mb["user_id"] == 1 for mb in imap_sync.mailboxes())
+    put(jane, {"MS_SIGNIN_ENABLED": "0"})
+    assert not MS.status(None)["allowed"] and all(mb["user_id"] != 2 for mb in imap_sync.mailboxes())
+    try:
+        MS.start(db.query("SELECT * FROM mailboxes WHERE user_id=2", one=True)); raise AssertionError
+    except RuntimeError as ex:
+        assert "turned off" in str(ex)
+    assert jane.get("/api/me/mailbox").json()["microsoft"]["allowed"] is False
+    assert "MS_SIGNIN_ENABLED" in json.dumps(db.query("SELECT * FROM audit_log WHERE action='settings.mail_setup_changed'"))
+    print("11 a turned-off sign-in can't be chosen or started; its mailboxes pause with a reason and resume when it's back on ✓")
 
 print("ALL OK")

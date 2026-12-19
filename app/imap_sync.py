@@ -22,9 +22,10 @@ def interval() -> int:
 
 
 def mailboxes() -> list[dict]:
-    """Active, configured mailboxes of active users."""
-    return db.query("SELECT m.* FROM mailboxes m JOIN users u ON u.id=m.user_id WHERE m.active=1 AND u.active=1 "
+    """Active, configured mailboxes of active users whose sign-in method the administrator still offers."""
+    rows = db.query("SELECT m.* FROM mailboxes m JOIN users u ON u.id=m.user_id WHERE m.active=1 AND u.active=1 "
                     "AND m.username IS NOT NULL AND m.username!='' AND m.host IS NOT NULL AND m.host!=''")
+    return [m for m in rows if config.method_allowed(m["auth"])]
 
 
 def mailbox_for(user_id: int) -> dict | None:
@@ -36,7 +37,8 @@ def mailbox_status(mb: dict | None) -> dict:
         return {"configured": False}
     return {"configured": bool(mb["host"] and mb["username"]), "host": mb["host"], "user": mb["username"],
             "auth": mb["auth"], "last_run": mb["last_run"], "last_error": mb["last_error"], "imported": mb["imported"],
-            "active": bool(mb["active"])}
+            "active": bool(mb["active"]),
+            "paused_reason": None if config.method_allowed(mb["auth"]) else config.method_off_message(mb["auth"])}
 
 
 _SUBJ_PREFIX = re.compile(r"^\s*((re|fw|fwd|aw|sv|wg|tr|rv|r)\s*(\[\d+\])?\s*:\s*)+", re.I)
@@ -124,6 +126,8 @@ def store(e: dict, user_id: int) -> bool:
 def connect(mb: dict) -> imaplib.IMAP4_SSL:
     if not mb.get("host"):
         raise RuntimeError("mailbox server is not set")
+    if not config.method_allowed(mb.get("auth")):
+        raise RuntimeError(config.method_off_message(mb.get("auth")))
     M = imaplib.IMAP4_SSL(mb["host"], int(mb.get("port") or 993), timeout=60)
     if ms_oauth.is_ms(mb):
         tok = ms_oauth.access_token(mb)

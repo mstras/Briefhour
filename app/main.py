@@ -364,6 +364,8 @@ def me_mailbox_put(body: MailboxIn):
     u = accounts.me()
     if body.auth not in AUTH_HOSTS:
         raise HTTPException(400, "auth must be password, xoauth2_ms or xoauth2_google")
+    if not config.method_allowed(body.auth):
+        raise HTTPException(400, config.method_off_message(body.auth))
     if not 1 <= body.since_days <= 365 or not 1 <= body.port <= 65535:
         raise HTTPException(400, "invalid port or sync window")
     host = (body.host or "").strip() or AUTH_HOSTS[body.auth]
@@ -594,7 +596,9 @@ def _mail_setup_view(request: Request) -> dict:
             "google_redirect_uri": google_oauth.redirect_uri(base),
             "google_redirect_fixed": bool(config.get("PUBLIC_URL")),
             "mailboxes": {"microsoft": db.query("SELECT COUNT(*) n FROM mailboxes WHERE ms_refresh_token IS NOT NULL", one=True)["n"],
-                          "google": db.query("SELECT COUNT(*) n FROM mailboxes WHERE google_refresh_token IS NOT NULL", one=True)["n"]}}
+                          "google": db.query("SELECT COUNT(*) n FROM mailboxes WHERE google_refresh_token IS NOT NULL", one=True)["n"]},
+            "using": {a: db.query("SELECT COUNT(*) n FROM mailboxes m JOIN users u ON u.id=m.user_id "
+                                  "WHERE m.auth=? AND u.active=1", (a,), one=True)["n"] for a in ("xoauth2_ms", "xoauth2_google")}}
 
 
 @app.get("/api/admin/mail-setup")

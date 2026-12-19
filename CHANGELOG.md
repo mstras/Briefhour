@@ -12,6 +12,9 @@
 - Values are validated (all or nothing); every change is audited by setting name, never value
 - A new folder pattern is re-applied at once to known folders and to email not yet billed; manual mappings are kept
 - Before changing a sign-in app that people are already connected with, the card says how many will need to sign in again
+- **Offer Microsoft or Google sign-in, or both:** an on/off switch for each. A turned-off method disappears from
+  everyone's sign-in choices and can't be started; mailboxes already using it pause with a reason and resume
+  (sign-in kept) when it's turned back on
 
 ## 0.3.0 — 2026-12-19
 

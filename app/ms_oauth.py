@@ -47,11 +47,13 @@ def is_ms(mb: dict | None) -> bool:
 
 def status(mb: dict | None) -> dict:
     flow = _flows.get(mb["id"], {"state": "idle"}) if mb else {"state": "idle"}
-    return {"enabled": is_ms(mb), "client_id_set": bool(config.get("MS_CLIENT_ID")),
+    return {"enabled": is_ms(mb), "allowed": config.method_allowed("xoauth2_ms"), "client_id_set": bool(config.get("MS_CLIENT_ID")),
             "connected": bool(mb and mb.get("ms_refresh_token")), **flow}
 
 
 def start(mb: dict) -> dict:
+    if not config.method_allowed("xoauth2_ms"):
+        raise RuntimeError(config.method_off_message("xoauth2_ms"))
     cid = config.get("MS_CLIENT_ID")
     if not cid:
         raise RuntimeError("Microsoft sign-in is not set up yet: an administrator needs to add the application ID in Settings → Mail setup.")

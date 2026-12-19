@@ -125,9 +125,11 @@ On-premises Exchange with IMAP enabled works with an ordinary password.
 
 Firm-wide mail settings live in **Settings → Mail setup**, so nothing has to be edited on the server or restarted when the firm adds Microsoft or Google sign-in, a new domain, or a different folder pattern. Each person still connects their own mailbox under **My account**.
 
-- **Microsoft 365 / Outlook.com:** application (client) ID and tenant.
-- **Google / Gmail:** client ID, client secret (stored encrypted, never shown again) and PointOne's public address, with the redirect URI to copy into Google.
+- **Microsoft 365 / Outlook.com:** an on/off switch, the application (client) ID and tenant.
+- **Google / Gmail:** an on/off switch, client ID, client secret (stored encrypted, never shown again) and PointOne's public address, with the redirect URI to copy into Google.
 - **Firm mail rules:** firm email domains, other firm addresses, the folder pattern, whether folder names create clients, and how often to check for mail. A new folder pattern is applied straight away to every known folder and to email not yet billed; folders mapped by hand are left alone.
+
+**Offering only one provider.** Turn off Microsoft or Google sign-in and it disappears from everyone's sign-in choices and can't be started. Mailboxes already using it pause with a message asking the person to switch; their sign-in is kept, so turning it back on resumes them. IMAP password / app password is always available.
 
 Values saved here take priority over `.env`, and `.env` still works as a fallback (each field shows *from .env* or *default*), so existing installs need no changes. Every change is recorded in the audit trail by setting name, never by value.
 

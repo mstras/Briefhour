@@ -58,7 +58,7 @@ def is_google(mb: dict | None) -> bool:
 
 
 def status(mb: dict | None, base: str = "") -> dict:
-    return {"enabled": is_google(mb), "configured": configured(),
+    return {"enabled": is_google(mb), "allowed": config.method_allowed("xoauth2_google"), "configured": configured(),
             "connected": bool(mb and mb.get("google_refresh_token")),
             "redirect_uri": redirect_uri(base) if base or config.get("PUBLIC_URL") else None}
 
@@ -89,6 +89,8 @@ def _prune() -> None:
 
 def start(mb: dict, user_id: int, base: str) -> str:
     """Begin a sign-in for this user's mailbox; returns the Google URL to send the browser to."""
+    if not config.method_allowed("xoauth2_google"):
+        raise RuntimeError(config.method_off_message("xoauth2_google"))
     if not configured():
         raise RuntimeError("Google sign-in is not set up yet: an administrator needs to add the Google client in Settings → Mail setup.")
     if not is_google(mb):
