@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
+from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -69,7 +69,7 @@ ROUTE_RULES = [
     (r"^/api/legal-hold$", None, "legal_hold"),
 ]
 _RULES = [(re.compile(rx), m, perm) for rx, m, perm in ROUTE_RULES]
-PUBLIC = {"/api/login", "/api/login/mfa", "/api/health"}
+PUBLIC = {"/api/login", "/api/login/mfa", "/api/health", "/api/branding", "/api/branding/logo"}
 SETUP_ALLOWED = ("/api/me", "/api/logout")  # reachable while a password change / MFA enrollment is pending
 
 
@@ -584,12 +584,64 @@ def ms_disconnect():
     return {"ok": True}
 
 
-# ---------- Mail setup (firm-wide, administrators) ----------
+# ---------- Branding ----------
 class MailSetupIn(BaseModel):
     values: dict[str, str | None] = {}
     clear: list[str] = []
 
 
+@app.get("/api/branding")
+def branding_public():
+    """Public: the sign-in page shows the firm's name, logo and color."""
+    return branding.public()
+
+
+@app.get("/api/branding/logo")
+def branding_logo():
+    lg = branding.logo()
+    if not lg:
+        raise HTTPException(404, "no logo")
+    data, ctype = lg
+    return Response(data, media_type=ctype, headers={"Content-Disposition": 'inline; filename="logo"'})
+
+
+@app.get("/api/admin/branding")
+def branding_get():
+    return {"fields": [f for f in config.describe() if f["section"] == "branding"], **branding.public()}
+
+
+@app.put("/api/admin/branding")
+def branding_put(body: MailSetupIn):
+    if any(config.FIELDS.get(k, {}).get("section") != "branding" for k in list(body.values) + body.clear):
+        raise HTTPException(400, "Only branding settings can be changed here")
+    try:
+        changed = config.set_many(body.values, body.clear)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    if changed:
+        audit.log("settings.branding_changed", keys=changed)
+    return {**branding_get(), "changed": changed}
+
+
+@app.post("/api/admin/branding/logo")
+async def branding_logo_put(logo: UploadFile = File(...)):
+    data = await logo.read(branding.MAX_BYTES + 1)
+    try:
+        ver = branding.set_logo(data)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    audit.log("settings.branding_logo_changed", bytes=len(data))
+    return branding_get()
+
+
+@app.delete("/api/admin/branding/logo")
+def branding_logo_delete():
+    if branding.clear_logo():
+        audit.log("settings.branding_logo_removed")
+    return branding_get()
+
+
+# ---------- Mail setup (firm-wide, administrators) ----------
 def _mail_setup_view(request: Request) -> dict:
     base = _base_url(request)
     return {"fields": config.describe(),

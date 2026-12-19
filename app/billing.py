@@ -6,7 +6,7 @@ import os
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from . import db
+from . import branding, config, db
 
 _env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
                    autoescape=select_autoescape(["html"]))
@@ -17,11 +17,11 @@ _env.filters["hours"] = lambda t: f"{(t or 0) / 10:.1f}"
 def firm() -> dict:
     e = os.environ.get
     return {
-        "name": e("FIRM_NAME", "Law Office"), "address": e("FIRM_ADDRESS", "").replace("\\n", "\n"),
-        "email": e("FIRM_EMAIL", ""), "phone": e("FIRM_PHONE", ""),
-        "law_firm_id": e("LAW_FIRM_ID", ""), "timekeeper_id": e("TIMEKEEPER_ID", "TK1"),
+        "name": config.get("FIRM_NAME"), "address": config.get("FIRM_ADDRESS").replace("\\n", "\n"),
+        "email": config.get("FIRM_EMAIL"), "phone": config.get("FIRM_PHONE"),
+        "law_firm_id": config.get("LAW_FIRM_ID"), "logo": branding.logo_data_uri(), "timekeeper_id": e("TIMEKEEPER_ID", "TK1"),
         "timekeeper_name": e("TIMEKEEPER_NAME", ""), "timekeeper_class": e("TIMEKEEPER_CLASS", "PT"),
-        "payment_terms": e("PAYMENT_TERMS", "Due upon receipt"),
+        "payment_terms": config.get("PAYMENT_TERMS"),
     }
 
 

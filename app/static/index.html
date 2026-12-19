@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="mark">.1</span>PointOne</div>
+  <div class="brand" id="brand" title="PointOne"><span class="mark">.1</span><span class="brand-name">PointOne</span></div>
   <nav>
     <button data-tab="inbox" class="active">Inbox</button>
     <button data-tab="time">Time</button>
@@ -154,7 +154,7 @@
 <!-- login -->
 <div id="login" class="overlay hidden">
   <form id="loginForm" class="card">
-    <h3><span class="mark">.1</span>PointOne</h3>
+    <div id="loginBrand" class="login-brand"><h3><span class="mark">.1</span>PointOne</h3></div>
     <input type="email" name="email" placeholder="Email" autocomplete="username" required>
     <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
     <button>Sign in</button>

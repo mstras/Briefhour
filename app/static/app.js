@@ -599,7 +599,7 @@ async function loadSettings() {
   if (!can("export")) $("#expCard").remove();
   if (!can("admin")) { $("#tokCard").remove(); $("#hookCard").remove(); }
   initIntegrations();
-  if (can("admin")) initCompliance().then(initUsers).then(initMailSetup);
+  if (can("admin")) initCompliance().then(initUsers).then(initMailSetup).then(initBranding);
 }
 const LVL = { ok: ["✓", "ok-text"], warn: ["!", "warn-text"], critical: ["✕", "warn-text"], info: ["i", "muted"] };
 async function initCompliance() {
@@ -818,6 +818,66 @@ function renderOAuth(m, f) {
 }
 
 // ---------- users (admin) ----------
+// ---------- firm & branding (admin) ----------
+async function initBranding() {
+  const d = await api("/api/admin/branding");
+  const card = $("#brandCard") || (() => { $("#mailSetupCard").insertAdjacentHTML("afterend", `<div class="card" id="brandCard"></div>`); return $("#brandCard"); })();
+  const F = Object.fromEntries(d.fields.map((f) => [f.key, f]));
+  const src = (f) => f.source === "environment" ? ` <span class="tag" title="Set in .env — saving here overrides it">from .env</span>` : "";
+  const txt = (k, extra = "") => `<label>${esc(F[k].label)}${src(F[k])}</label><div>${F[k].kind === "textarea"
+      ? `<textarea class="cfg" name="${k}" placeholder="${esc(F[k].default)}">${esc(F[k].value || "")}</textarea>`
+      : `<input name="${k}" value="${esc(F[k].value || "")}" placeholder="${esc(F[k].default)}" autocomplete="off" ${extra}>`}<div class="small muted">${esc(F[k].help)}</div></div>`;
+  const pv = brandMarkup({ ...d, name: F.FIRM_NAME.value }, "");
+  card.innerHTML = `<h2>Firm &amp; branding</h2>
+    <p class="small muted">Your firm's name, logo and color at the top left, on the sign-in page and in the browser tab; the name, logo and contact details also print on invoices. Already-issued invoices keep the branding they were issued with.</p>
+    <div class="brand-preview" id="brandPreview">${pv.logo}<span>${esc(pv.name)}</span></div>
+    <div class="form-grid">
+      <label>Logo</label><div><div class="logo-row">${d.logo ? `<img src="${esc(d.logo)}" alt="Current logo">` : '<span class="muted small">No logo — your initials are shown instead.</span>'}
+        <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="ghost" id="logoPick">${d.logo ? "Replace" : "Upload"} logo</button>
+        ${d.logo ? '<button type="button" class="ghost" id="logoRemove">Remove</button>' : ""}</div>
+        <div class="small muted">PNG, JPEG or WebP, under 512 KB. A wide logo on a transparent background works best (shown about 28 px tall). It's visible on the sign-in page, so it must not contain anything confidential.</div></div>
+    </div>
+    <form id="brandForm" class="form-grid" style="margin-top:10px">
+      ${txt("FIRM_NAME", 'maxlength="80"')}
+      <label>${esc(F.BRAND_COLOR.label)}${src(F.BRAND_COLOR)}</label><div><div class="color-row">
+        <input type="color" id="brandSwatch" value="${esc(F.BRAND_COLOR.value || "#2563eb")}" aria-label="Pick a color">
+        <input name="BRAND_COLOR" value="${esc(F.BRAND_COLOR.value || "")}" placeholder="#2563eb" maxlength="7" style="max-width:120px">
+        <button type="button" class="ghost" id="brandColorReset">Default</button></div>
+        <div class="small muted">${esc(F.BRAND_COLOR.help)} It must be dark enough for white text on buttons.</div></div>
+      ${txt("FIRM_ADDRESS")}${txt("FIRM_PHONE")}${txt("FIRM_EMAIL")}${txt("PAYMENT_TERMS")}${txt("LAW_FIRM_ID")}
+      <span></span><div><button>Save</button></div>
+    </form>`;
+  const f = $("#brandForm");
+  const preview = () => { const p = brandMarkup({ ...d, name: f.FIRM_NAME.value.trim() || null }, "");
+    $("#brandPreview").innerHTML = `${p.logo}<span>${esc(p.name)}</span>`;
+    const c = f.BRAND_COLOR.value.trim(); $("#brandPreview .mark")?.style.setProperty("background", /^#[0-9a-f]{6}$/i.test(c) ? c : ""); };
+  f.FIRM_NAME.oninput = preview;
+  $("#brandSwatch").oninput = (e) => { f.BRAND_COLOR.value = e.target.value; preview(); };
+  f.BRAND_COLOR.oninput = () => { if (/^#[0-9a-f]{6}$/i.test(f.BRAND_COLOR.value)) $("#brandSwatch").value = f.BRAND_COLOR.value; preview(); };
+  $("#brandColorReset").onclick = () => { f.BRAND_COLOR.value = ""; preview(); };
+  preview();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const values = {};
+    for (const fl of d.fields) { const v = (f.elements[fl.key]?.value ?? "").trim(); if (v !== (fl.value || "").trim()) values[fl.key] = v; }
+    if (!Object.keys(values).length) return toast("Nothing changed");
+    try { await api("/api/admin/branding", { method: "PUT", body: { values } }); toast("Branding saved"); await refreshBranding(); initBranding(); }
+    catch (err) { toast(err.message, 6000); }
+  };
+  $("#logoPick").onclick = () => $("#logoFile").click();
+  $("#logoFile").onchange = async (ev) => {
+    const file = ev.target.files[0]; if (!file) return;
+    const fd = new FormData(); fd.append("logo", file);
+    try { await api("/api/admin/branding/logo", { method: "POST", body: fd }); toast("Logo saved"); await refreshBranding(); initBranding(); }
+    catch (err) { toast(err.message, 6000); }
+  };
+  $("#logoRemove")?.addEventListener("click", async () => {
+    if (!confirm("Remove the logo?")) return;
+    await api("/api/admin/branding/logo", { method: "DELETE" }); await refreshBranding(); initBranding();
+  });
+}
+async function refreshBranding() { try { applyBranding(await (await fetch("/api/branding")).json()); } catch {} }
+
 // ---------- mail setup (admin) ----------
 const MAIL_SECTIONS = {
   microsoft: ["Microsoft 365 / Outlook.com", "Lets people choose “Microsoft 365 / Outlook.com” for their mailbox. Register an app in Microsoft Entra ID (see the README)."],
@@ -1084,6 +1144,37 @@ document.addEventListener("click", (ev) => {
   if (t.closest("[data-open-ai-policy]")) $("#aiDlg").showModal();
 });
 $("#tMoreExports").onclick = () => { showTab("settings"); setTimeout(() => $("#expCard")?.scrollIntoView({ behavior: "smooth" }), 400); };
+// ---------- firm branding (public: also on the sign-in page) ----------
+function mixHex(a, b, t) {   // a→b by t
+  const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("");
+}
+function initials(name) { return (name || "").split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w[0] || "")).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || ".1"; }
+function brandMarkup(b, cls) {
+  const name = b.name || "PointOne";
+  const logo = b.logo ? `<img class="${cls}" src="${esc(b.logo)}" alt="">` : `<span class="mark">${esc(b.name ? initials(b.name) : ".1")}</span>`;
+  return { logo, name };
+}
+let BRAND = { name: null, color: null, logo: null };
+function applyBranding(b) {
+  BRAND = b;
+  const root = document.documentElement.style;
+  if (b.color) {
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    root.setProperty("--accent", dark ? mixHex(b.color, "#ffffff", 0.35) : b.color);
+    root.setProperty("--accent-soft", dark ? mixHex(b.color, "#1c2026", 0.78) : mixHex(b.color, "#ffffff", 0.88));
+  } else { root.removeProperty("--accent"); root.removeProperty("--accent-soft"); }
+  const h = brandMarkup(b, "brand-logo");
+  $("#brand").innerHTML = `${h.logo}<span class="brand-name">${esc(h.name)}</span>`;
+  $("#brand").title = b.name ? `${b.name} · PointOne` : "PointOne";
+  const l = brandMarkup(b, "");
+  $("#loginBrand").innerHTML = b.logo ? `${l.logo}<h3>${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by PointOne</div>' : ""}`
+    : `<h3>${l.logo}${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by PointOne</div>' : ""}`;
+  document.title = b.name ? `${b.name} · PointOne` : "PointOne";
+}
+fetch("/api/branding").then((r) => r.ok ? r.json() : null).then((b) => b && applyBranding(b)).catch(() => {});
+
 // back from Google sign-in: show the outcome once, then tidy the address bar
 const OAUTH_BACK = (() => {
   const q = new URLSearchParams(location.search), ok = q.get("google") === "connected", err = q.get("google_error");

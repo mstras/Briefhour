@@ -22,14 +22,19 @@
   .print { position: fixed; top: 12px; right: 12px; font: 13px system-ui; padding: 6px 12px; }
   @media print { .print { display: none; } body { margin: 0; } }
 </style>
+<style>
+  header img.logo { display: block; max-height: 64px; max-width: 260px; margin-bottom: 8px; }
+  .addr { white-space: pre-line; }
+</style>
 </head>
 <body>
 <button class="print" id="printBtn">Print / Save PDF</button>
 <script src="/static/print.js"></script>
 <header>
   <div>
+    {% if firm.logo %}<img class="logo" src="{{ firm.logo }}" alt="{{ firm.name }}">{% endif %}
     <h1>{{ firm.name }}</h1>
-    <div class="muted">{{ firm.address }}</div>
+    <div class="muted addr">{{ firm.address }}</div>
     <div class="muted">{{ firm.phone }}{% if firm.phone and firm.email %} · {% endif %}{{ firm.email }}</div>
   </div>
   <table class="meta">

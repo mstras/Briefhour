@@ -93,6 +93,42 @@ def _v_poll(v):
     return str(n)
 
 
+def _plain(maxlen: int, multiline: bool = False):
+    def check(v):
+        v = v.replace("\r\n", "\n")
+        if len(v) > maxlen:
+            raise ValueError(f"Keep it under {maxlen} characters.")
+        if any(ord(c) < 32 and not (multiline and c == "\n") for c in v):
+            raise ValueError("Remove control characters.")
+        return v
+    return check
+
+
+def _v_email(v):
+    if not re.fullmatch(_EMAIL, v.lower()):
+        raise ValueError("Not an email address.")
+    return v
+
+
+def _luminance(hexcolor: str) -> float:
+    def ch(c):
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hexcolor[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def _v_color(v):
+    v = v.strip().lower()
+    if re.fullmatch(r"#[0-9a-f]{3}", v):
+        v = "#" + "".join(c * 2 for c in v[1:])
+    if not re.fullmatch(r"#[0-9a-f]{6}", v):
+        raise ValueError("Accent color is a hex color such as #1f4e79.")
+    if 1.05 / (_luminance(v) + 0.05) < 3:   # white button text must stay readable (WCAG 3:1 for UI)
+        raise ValueError("That color is too light for white button text. Choose a darker shade.")
+    return v
+
+
 FIELDS = {
     # Microsoft 365 / Outlook.com
     "MS_SIGNIN_ENABLED": dict(section="microsoft", label="Offer Microsoft sign-in", default="1", check=_v_bool, kind="bool",
@@ -119,6 +155,19 @@ FIELDS = {
                            help="Folders or labels matching this name a client and matter. Several patterns: separate with ;"),
     "FOLDER_AUTO_CREATE": dict(section="firm", label="Create clients from folder names", default="1", check=_v_bool, kind="bool",
                                help="Off: folders only match clients and matters that already exist."),
+    # Firm & branding (also printed on invoices)
+    "FIRM_NAME": dict(section="branding", label="Firm name", default="Law Office", check=_plain(80),
+                      help="Shown at the top left, on the sign-in page and on invoices."),
+    "BRAND_COLOR": dict(section="branding", label="Accent color", default="", check=_v_color, kind="color",
+                        help="Buttons, links and highlights. Leave blank for PointOne blue."),
+    "FIRM_ADDRESS": dict(section="branding", label="Address", default="", check=_plain(300, True), kind="textarea",
+                         help="Printed on invoices."),
+    "FIRM_PHONE": dict(section="branding", label="Phone", default="", check=_plain(40), help="Printed on invoices."),
+    "FIRM_EMAIL": dict(section="branding", label="Billing email", default="", check=_v_email, help="Printed on invoices."),
+    "PAYMENT_TERMS": dict(section="branding", label="Payment terms", default="Due upon receipt", check=_plain(120),
+                          help="Printed on invoices."),
+    "LAW_FIRM_ID": dict(section="branding", label="Law firm ID (LEDES)", default="", check=_plain(40),
+                        help="Your firm's ID in clients' e-billing systems, used in LEDES files."),
     "IMAP_POLL_SECONDS": dict(section="firm", label="Check for new mail every (seconds)", default="120", check=_v_poll, kind="int",
                               help="Applies to every mailbox. Between 30 and 86400."),
 }

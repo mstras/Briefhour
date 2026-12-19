@@ -135,6 +135,22 @@ Values saved here take priority over `.env`, and `.env` still works as a fallbac
 
 <img src="docs/screenshots/mail-setup.png" width="70%" alt="Mail setup: Microsoft, Google and firm mail rules">
 
+## Firm branding
+
+Make PointOne look like the firm's own tool. In **Settings → Firm & branding**, an administrator sets:
+
+- **Logo:** PNG, JPEG or WebP under 512 KB, shown at the top left and on the sign-in page. SVG isn't accepted because it can carry script. The logo is visible before sign-in, so it shouldn't contain anything confidential.
+- **Firm name:** shown next to the logo, in the browser tab ("Smith & Partners LLP · PointOne") and on invoices. Without a logo, the firm's initials appear in the mark.
+- **Accent color:** used for buttons, links and highlights. Colors too light for white button text are refused.
+- **Invoice details:** address, phone, billing email, payment terms and the LEDES law firm ID.
+
+Invoices print the logo and details. An invoice that has already been issued keeps the branding it was issued with. Every change is recorded in the audit trail.
+
+<table><tr>
+<td width="50%"><img src="docs/screenshots/branded-login.png" alt="Sign-in page with a firm's logo and color"><br><sub><b>Sign-in</b> — the firm's logo, name and color</sub></td>
+<td width="50%"><img src="docs/screenshots/branding.png" alt="Firm and branding settings"><br><sub><b>Settings → Firm &amp; branding</b></sub></td>
+</tr></table>
+
 ## Gmail / Google Workspace
 
 Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly like an Outlook folder. A message with several labels is stored once, and Sent Mail is synced while All Mail, Spam, Trash, Drafts, Important and Starred are skipped.

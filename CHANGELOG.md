@@ -2,6 +2,15 @@
 
 ## 0.4.0 — 2026-12-19
 
+### Firm branding
+- New administrator card **Settings → Firm & branding**: logo, firm name and accent color replace the PointOne mark
+  at the top left, on the sign-in page and in the browser tab ("Firm · PointOne")
+- Logo: PNG, JPEG or WebP under 512 KB, checked by content; SVG refused (can carry script); served with nosniff
+- Accent color must keep white button text readable (WCAG 3:1); dark mode gets a lighter shade automatically
+- Invoice details move into the same card: address, phone, billing email, payment terms, LEDES law firm ID;
+  invoices print the logo. Issued invoices keep the branding they were issued with
+- `.env` values still work as a fallback; every change is audited
+
 ### Mail setup in the app
 - New administrator card **Settings → Mail setup**: Microsoft 365 sign-in (application ID, tenant), Google sign-in
   (client ID, client secret, public address, with the redirect URI to copy) and firm mail rules (firm domains, other
