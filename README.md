@@ -20,6 +20,25 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 <sub>Screenshots use fictional sample data.</sub>
 
+## Why PointOne
+
+**The problem.** Much of a lawyer's billable work happens in email: reading, replying, reviewing attachments. Too often it goes unrecorded, or gets reconstructed at the end of the day or month, and minutes slip away on every message.
+
+**The answer.** PointOne reads the attorney's mailbox, works out the client and matter for each email, and lets them log the time in one tap, with a dictated narrative if they like. Unbilled time becomes an invoice or a LEDES file. Time is captured while the work is fresh, not rebuilt later.
+
+- **Capture more of the time you work.** Log time against the email itself, in tenths, with the client and matter filled in. Outlook folders like `Clients/Acme/Lease` do the tagging.
+- **Bill faster.** Unbilled entries turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
+- **Fits how lawyers already work.** Outlook and Microsoft 365, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
+- **Built for a firm.** Separate accounts for attorneys, paralegals and billing staff. Each mailbox is private, even from administrators. Two-factor sign-in.
+- **AI without the privacy trade-off.** Optional and off by default. It suggests time and narratives and reviews bills before they go out. It only runs on internal models or paid APIs with zero-training terms, and personal identifiers are removed first.
+- **Designed around confidentiality duties.** Read-only mailbox access, encryption at rest, a retention schedule, legal holds, invoices kept exactly as issued, a tamper-evident audit trail and encrypted backups.
+- **No lock-in.** Export to Excel, CSV, JSON or LEDES, or connect practice-management and accounting systems through the REST API and webhooks.
+- **You own it.** Runs on your own server in Docker, with no per-seat subscription and no third party holding client email.
+
+**In short:** PointOne turns email work into billed time with one tap, without sending clients' confidential messages to someone else's cloud.
+
+<sub>PointOne's controls support a firm's professional obligations; they don't replace the firm's own review under the rules of its jurisdiction.</sub>
+
 ## Individual accounts
 
 Each person at the firm signs in with their own email and password, sees only their own mailbox, and records time under their own timekeeper ID and rate.
