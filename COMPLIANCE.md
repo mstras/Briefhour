@@ -8,7 +8,7 @@
 |---|---|---|
 | **Reasonable efforts to prevent unauthorized access or disclosure** | ABA Model Rule 1.6(c) and Comment [18]: a risk-based standard that weighs how sensitive the information is, how likely disclosure is, and the cost and difficulty of safeguards | Self-hosted. Email bodies, dictation and secrets are encrypted at rest. Login lockout, idle sign-out, sign out everywhere, HTTPS-only cookies, strict browser security policy, no caching of privileged pages, read-only mailbox access, no attachments stored |
 | **Technology competence** | Model Rule 1.1, Comment [8] | A security checklist in Settings shows what is configured and what is missing |
-| **Securing client communications** | ABA Formal Opinion 477R (2017) | Mail is fetched only over TLS (IMAPS 993) and Microsoft 365 uses OAuth2. Nothing is sent anywhere unless you set up AI, webhooks or API tokens |
+| **Securing client communications** | ABA Formal Opinion 477R (2017) | Mail is fetched only over TLS (IMAPS 993) and Microsoft 365 and Google use OAuth2. Nothing is sent anywhere unless you set up AI, webhooks or API tokens |
 | **Monitoring for and responding to breaches** | ABA Formal Opinion 483 (2018) | Tamper-evident audit trail of logins, data views, exports, API access and changes; integrity check; CSV export for investigators. See §5 |
 | **Supervising lawyers, staff, vendors and AI** | Model Rules 5.1/5.3; ABA Formal Opinion 512 (2024) | Role-based access, private mailboxes and a per-person audit trail. AI is off by default and allowed only with internal models or paid APIs that don't train on your data; text is redacted before sending, and every AI call is logged |
 | **Keeping copies of bills and billing records** | ABA Model Rules for Client Trust Account Records (5 years); stricter states such as NY 22 NYCRR 1200 Rule 1.15(d), CO 1.15D, NJ (7 years) | Invoices are stored exactly as issued. Voiding marks an invoice VOID but never deletes it, and numbers are never reused. Billing records are kept 7 years by default and destroyed only after someone types a confirmation |
@@ -37,7 +37,7 @@ Your client file, meaning the substance of the matter, lives in your document an
 
 ## 3. Encryption and keys
 
-- **In the app:** AES-256-GCM, applied field by field to email bodies and previews, raw dictation, the Microsoft refresh token and webhook signing secrets. Subjects, addresses, dates and narratives stay unencrypted so search and billing work, which is why **full-disk or volume encryption on the host** is also recommended.
+- **In the app:** AES-256-GCM, applied field by field to email bodies and previews, raw dictation, the Microsoft and Google refresh tokens and webhook signing secrets. Subjects, addresses, dates and narratives stay unencrypted so search and billing work, which is why **full-disk or volume encryption on the host** is also recommended.
 - **The key:** use `DATA_KEY_FILE` (a Docker secret or a file outside the data folder). Without one, PointOne generates a key in `data/keys/` and the checklist warns, because a key stored beside the database protects copies of the database but not the server itself.
 - **In transit:** IMAP over TLS only. Serve the web UI only over HTTPS (`COOKIE_SECURE=1` is the default and turns on HSTS).
 - **Backups:** Settings → Encrypted backup produces a passphrase-sealed file (scrypt + AES-256-GCM) containing a consistent database snapshot and its key. Keep one off-site and test a restore: `python -m app.security restore <file> <dir>`.
@@ -56,7 +56,7 @@ Your client file, meaning the substance of the matter, lives in your document an
 
 ## 5. If you suspect a breach (Formal Opinion 483 checklist)
 
-1. **Contain:** Settings → *Sign out all devices*; deactivate or reset any affected accounts (Settings → Users); revoke every API token; pause webhooks; change `SECRET_KEY`; disconnect Microsoft accounts. If the server itself may be compromised, take it offline.
+1. **Contain:** Settings → *Sign out all devices*; deactivate or reset any affected accounts (Settings → Users); revoke every API token; pause webhooks; change `SECRET_KEY`; disconnect Microsoft and Google accounts (disconnecting Google also revokes PointOne's access at Google). If the server itself may be compromised, take it offline.
 2. **Preserve evidence:** Settings → Audit trail → *Download audit log*, run the integrity check, and keep copies of the server and proxy logs. Don't wipe anything until counsel or a forensic expert says so.
 3. **Assess:** use the audit trail (logins and their IPs, `email.viewed`, `export.downloaded`, `api.request`, `backup.downloaded`) to work out what was accessed, when and by whom.
 4. **Notify:** Opinion 483 requires notifying current clients whose material confidential information was, or likely was, compromised. Some states extend that to former clients. State data-breach statutes and client contracts may impose their own deadlines and content requirements. Consider your cyber-insurance carrier and law enforcement.

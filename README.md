@@ -28,7 +28,7 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 - **Capture more of the time you work.** Log time against the email itself, in tenths, with the client and matter filled in. Outlook folders like `Clients/Acme/Lease` do the tagging.
 - **Bill faster.** Unbilled entries turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
-- **Fits how lawyers already work.** Outlook and Microsoft 365, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
+- **Fits how lawyers already work.** Outlook and Microsoft 365, Gmail and Google Workspace, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
 - **Built for a firm.** Separate accounts for attorneys, paralegals and billing staff. Each mailbox is private, even from administrators. Two-factor sign-in.
 - **AI without the privacy trade-off.** Optional and off by default. It suggests time and narratives and reviews bills before they go out. It only runs on internal models or paid APIs with zero-training terms, and personal identifiers are removed first.
 - **Designed around confidentiality duties.** Read-only mailbox access, encryption at rest, a retention schedule, legal holds, invoices kept exactly as issued, a tamper-evident audit trail and encrypted backups.
@@ -116,10 +116,32 @@ PointOne is tested against the folder conventions of Exchange, Microsoft 365, Ou
 
 1. In Microsoft Entra ID, go to **App registrations → New registration**. Under **Authentication**, set **Allow public client flows** to *Yes*.
 2. Under **API permissions**, add the delegated permission **IMAP.AccessAsUser.All** (Office 365 Exchange Online), plus `offline_access`, then grant consent.
-3. In `.env`, set `IMAP_AUTH=xoauth2_ms`, `MS_CLIENT_ID=<application id>` and `IMAP_USER=<mailbox address>`. For Outlook.com accounts, also set `MS_TENANT=consumers`.
-4. In PointOne, go to **Settings → Connect Microsoft account**, open the link, enter the code and sign in. PointOne keeps the refresh token in its local database and renews it automatically.
+3. In `.env`, set `MS_CLIENT_ID=<application id>`. For Outlook.com accounts, also set `MS_TENANT=consumers`.
+4. Each person goes to **Settings → My account**, chooses **Microsoft 365 / Outlook.com** as the sign-in, then **Connect Microsoft account**, opens the link, enters the code and signs in. PointOne keeps the refresh token encrypted and renews it automatically.
 
-On-premises Exchange with IMAP enabled works with `IMAP_AUTH=password`.
+On-premises Exchange with IMAP enabled works with an ordinary password.
+
+## Gmail / Google Workspace
+
+Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly like an Outlook folder. A message with several labels is stored once, and Sent Mail is synced while All Mail, Spam, Trash, Drafts, Important and Starred are skipped.
+
+**Sign in with Google (recommended).** Google no longer accepts regular passwords from mail apps, so each person signs in with their Google account instead. Set up once per firm:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Gmail API**.
+2. Under **Google Auth Platform**, set the audience to **Internal** (Google Workspace). Under **Data access**, add the scope `https://mail.google.com/`.
+3. Under **Clients**, create an OAuth client of type **Web application**, with the authorized redirect URI `https://<your PointOne address>/api/oauth/google/callback`.
+4. In `.env`, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (or `GOOGLE_CLIENT_SECRET_FILE` for a Docker secret) and `PUBLIC_URL=https://<your PointOne address>`.
+5. Each person goes to **Settings → My account**, chooses **Google / Gmail** as the sign-in, and presses **Sign in with Google**.
+
+<img src="docs/screenshots/mailbox-google.png" width="70%" alt="My mailbox set to Google / Gmail with a Sign in with Google button">
+
+What to expect:
+- **The permission sounds broader than it is.** Google's consent screen asks to "read, compose, send and permanently delete" email, because `https://mail.google.com/` is the only Google scope that allows IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.
+- **Sign-in is tied to the PointOne user.** Google sends the browser back to PointOne, and the result is accepted only for the same signed-in person who started it, only for the mailbox address on their account, and only if the mail permission was granted. Anything else is refused and revoked at Google.
+- **Tokens:** the refresh token is stored encrypted (AES-256-GCM). Disconnecting, or changing the mailbox address, also revokes PointOne's access at Google.
+- **Workspace admins** who restrict third-party apps need to mark the client ID as trusted under **Security → Access and data control → API controls**, and IMAP must be on for users.
+
+**Personal @gmail.com accounts** can't use an Internal app. For those, an [App Password](https://myaccount.google.com/apppasswords) is simpler: turn on 2-Step Verification, create an App Password, and choose **IMAP password / app password** as the sign-in with server `imap.gmail.com`. (An External app works too, but Google limits unverified Gmail apps to test users whose sign-ins expire after 7 days, and verification requires a security assessment.)
 
 ## AI (optional, off by default)
 
@@ -297,7 +319,7 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 
 ### Mail provider notes
 - **Microsoft 365 / Outlook.com:** OAuth2 (see above).
-- **Gmail / Google Workspace:** turn on 2FA, create an App Password, and keep `IMAP_FOLDERS=auto` (Sent is `[Gmail]/Sent Mail`). Labels appear as folders, so a `Clients/Acme` label works as a placeholder.
+- **Gmail / Google Workspace:** Sign in with Google, or an App Password for personal accounts (see above). Labels appear as folders, so a `Clients/Acme` label works as a placeholder.
 - **Others (Fastmail, IONOS, cPanel hosts, on-premises Exchange):** use the regular IMAP password or an app password.
 
 ## Data model

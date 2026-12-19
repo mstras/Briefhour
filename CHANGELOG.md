@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-19
+
+### Gmail and Google Workspace
+- **Sign in with Google** for each person's mailbox (OAuth2 authorization code with PKCE, IMAP over SASL XOAUTH2).
+  Google no longer accepts regular passwords from mail apps; this replaces app passwords for Workspace firms.
+- The sign-in is accepted only for the same signed-in PointOne user who started it, only for the mailbox address on
+  their account, and only if Gmail access was granted; anything else is refused and revoked at Google
+- Refresh token stored encrypted; disconnecting or changing the mailbox address revokes access at Google
+- New settings: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` / `GOOGLE_CLIENT_SECRET_FILE`, `PUBLIC_URL`;
+  security checklist flags Google sign-in without a fixed HTTPS `PUBLIC_URL`
+- Choosing Google or Microsoft fills in the IMAP server; mailbox settings are saved before either sign-in starts
+- Setup guide in the README, including personal @gmail.com accounts (App Password)
+
 ## 0.2.1 — 2026-12-18
 
 ### Fixed

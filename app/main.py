@@ -8,16 +8,17 @@ import secrets
 import tempfile
 import time
 import re
+import urllib.parse
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, imap_sync, matching, ms_oauth, services, webhooks
+from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -53,7 +54,7 @@ app = FastAPI(title="PointOne", lifespan=lifespan, docs_url=None, redoc_url=None
 ROUTE_RULES = [
     (r"^/api/me(/|$)", None, None),
     (r"^/api/(status|settings|timekeepers)$", "GET", None),
-    (r"^/api/(emails|folders|sync|ai/suggest|oauth/ms)(/|$)", None, "inbox"),
+    (r"^/api/(emails|folders|sync|ai/suggest|oauth/(ms|google))(/|$)", None, "inbox"),
     (r"^/api/(transcribe|polish)$", None, "inbox|time.own"),
     (r"^/api/entries\.csv$", "GET", "export"),
     (r"^/api/entries(/|$)", "GET", "time.own|time.view_all"),
@@ -130,6 +131,11 @@ async def guard(request: Request, call_next):
                         resp = _deny(403, "You don't have permission for this.")
         if resp is None:
             resp = await call_next(request)
+        elif p == "/api/oauth/google/callback":
+            # a browser landing back from Google gets the app with a message, not a bare JSON error
+            msg = ("Sign in to PointOne, then start Google sign-in again." if resp.status_code == 401
+                   else "Google sign-in couldn't be finished for this account.")
+            resp = RedirectResponse("/?" + urllib.parse.urlencode({"google_error": msg}), status_code=303)
     security.apply_headers(p, resp.headers)
     return resp
 
@@ -330,7 +336,7 @@ class MailboxIn(BaseModel):
 
 
 @app.get("/api/me/mailbox")
-def me_mailbox():
+def me_mailbox(request: Request):
     u = accounts.me()
     mb = imap_sync.mailbox_for(u["id"])
     out = {"host": "", "port": 993, "username": u["email"], "auth": "password", "folders_mode": "auto", "since_days": 14,
@@ -338,18 +344,34 @@ def me_mailbox():
     if mb:
         out.update({k: mb[k] for k in ("host", "port", "username", "auth", "folders_mode", "since_days")},
                    active=bool(mb["active"]), password_set=bool(mb["password_enc"]))
-    return {**out, "status": imap_sync.mailbox_status(mb), "microsoft": ms_oauth.status(mb), "can_inbox": accounts.can("inbox")}
+    return {**out, "status": imap_sync.mailbox_status(mb), "microsoft": ms_oauth.status(mb),
+            "google": google_oauth.status(mb, _base_url(request)), "can_inbox": accounts.can("inbox")}
+
+
+AUTH_HOSTS = {"password": "", "xoauth2_ms": "outlook.office365.com", "xoauth2_google": "imap.gmail.com"}
+AUTH_LABELS = {"password": "Password / app password", "xoauth2_ms": "Microsoft 365 / Outlook (OAuth2)",
+               "xoauth2_google": "Google / Gmail (OAuth2)"}
+
+
+def _base_url(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}"
 
 
 @app.put("/api/me/mailbox")
 def me_mailbox_put(body: MailboxIn):
     u = accounts.me()
-    if body.auth not in ("password", "xoauth2_ms"):
-        raise HTTPException(400, "auth must be password or xoauth2_ms")
+    if body.auth not in AUTH_HOSTS:
+        raise HTTPException(400, "auth must be password, xoauth2_ms or xoauth2_google")
     if not 1 <= body.since_days <= 365 or not 1 <= body.port <= 65535:
         raise HTTPException(400, "invalid port or sync window")
-    host = (body.host or "").strip() or ("outlook.office365.com" if body.auth == "xoauth2_ms" else "")
+    host = (body.host or "").strip() or AUTH_HOSTS[body.auth]
     mb = imap_sync.mailbox_for(u["id"])
+    if mb and mb.get("google_refresh_token") and (body.auth != "xoauth2_google" or
+            (body.username or "").strip().lower() != (mb["username"] or "").strip().lower()):
+        google_oauth.disconnect(mb)   # a Google sign-in belongs to one address; don't carry it to another
+        audit.log("mailbox.google_disconnected", reason="mailbox address or sign-in method changed")
     pw = crypto.enc(body.password) if body.password else (mb["password_enc"] if mb else None)
     vals = (host, body.port, (body.username or "").strip(), body.auth, pw, body.folders_mode.strip() or "auto",
             body.since_days, int(body.active))
@@ -518,10 +540,11 @@ def settings():
     mb = imap_sync.mailbox_for(accounts.me()["id"])
     return {
         "mail": {"host": mb["host"] if mb else "", "user": mb["username"] if mb else "",
-                 "auth": "Microsoft 365 / Outlook (OAuth2)" if ms_oauth.is_ms(mb) else "Password / app password",
+                 "auth": AUTH_LABELS.get(mb["auth"] if mb else "password", "Password / app password"),
                  "folders_mode": mb["folders_mode"] if mb else "auto", "since_days": mb["since_days"] if mb else 14,
                  "poll_seconds": imap_sync.interval(), "sync": imap_sync.mailbox_status(mb)},
         "microsoft": ms_oauth.status(mb),
+        "google": google_oauth.status(mb),
         "is_admin": accounts.can("admin"),
         "folders": {"pattern": e("FOLDER_PATTERN", "Clients/{client}/{matter}"),
                     "auto_create": e("FOLDER_AUTO_CREATE", "1") == "1"},
@@ -556,6 +579,43 @@ def ms_status():
 def ms_disconnect():
     ms_oauth.disconnect(_my_mailbox())
     audit.log("mailbox.microsoft_disconnected")
+    return {"ok": True}
+
+
+# ---------- Google / Gmail sign-in ----------
+@app.post("/api/oauth/google/start")
+def google_start(request: Request):
+    try:
+        url = google_oauth.start(_my_mailbox(), accounts.me()["id"], _base_url(request))
+    except HTTPException:
+        raise
+    except Exception as ex:
+        raise HTTPException(400, str(ex))
+    audit.log("mailbox.google_signin_started")
+    return {"url": url}
+
+
+@app.get("/api/oauth/google/callback")
+def google_callback(state: str = "", code: str = "", error: str = ""):
+    """Google sends the browser back here. The session cookie (SameSite=Lax) rides along on this top-level
+    navigation, so the sign-in is only accepted for the same PointOne user who started it."""
+    if error:
+        msg = "Google sign-in was cancelled." if error == "access_denied" else f"Google sign-in failed ({error[:60]})."
+        audit.log("mailbox.google_signin_failed", error=error[:60])
+        return RedirectResponse("/?" + urllib.parse.urlencode({"google_error": msg}), status_code=303)
+    try:
+        r = google_oauth.finish(state, code, accounts.me()["id"])
+    except Exception as ex:
+        audit.log("mailbox.google_signin_failed", error=str(ex)[:120])
+        return RedirectResponse("/?" + urllib.parse.urlencode({"google_error": str(ex)}), status_code=303)
+    audit.log("mailbox.google_connected", email=r["email"])
+    return RedirectResponse("/?google=connected", status_code=303)
+
+
+@app.post("/api/oauth/google/disconnect")
+def google_disconnect():
+    google_oauth.disconnect(_my_mailbox())
+    audit.log("mailbox.google_disconnected")
     return {"ok": True}
 
 

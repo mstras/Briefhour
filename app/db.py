@@ -247,6 +247,7 @@ _COLUMNS = [
     ("api_tokens", "expires_at", "TEXT"),
     ("api_tokens", "user_id", "INTEGER REFERENCES users(id)"),
     ("time_entries", "user_id", "INTEGER REFERENCES users(id)"),
+    ("mailboxes", "google_refresh_token", "TEXT"),
 ]
 
 

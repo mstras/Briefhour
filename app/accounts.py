@@ -83,9 +83,10 @@ CREATE TABLE IF NOT EXISTS mailboxes (
     host             TEXT,
     port             INTEGER NOT NULL DEFAULT 993,
     username         TEXT,
-    auth             TEXT NOT NULL DEFAULT 'password',   -- password | xoauth2_ms
+    auth             TEXT NOT NULL DEFAULT 'password',   -- password | xoauth2_ms | xoauth2_google
     password_enc     TEXT,
     ms_refresh_token TEXT,                                -- encrypted
+    google_refresh_token TEXT,                            -- encrypted
     folders_mode     TEXT NOT NULL DEFAULT 'auto',
     since_days       INTEGER NOT NULL DEFAULT 14,
     active           INTEGER NOT NULL DEFAULT 1,

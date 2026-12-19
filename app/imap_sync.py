@@ -11,7 +11,7 @@ import threading
 import time
 from email.policy import default as default_policy
 
-from . import crypto, db, folders, matching, ms_oauth
+from . import crypto, db, folders, google_oauth, matching, ms_oauth
 
 log = logging.getLogger("imap")
 _locks: dict[int, threading.Lock] = {}
@@ -128,6 +128,9 @@ def connect(mb: dict) -> imaplib.IMAP4_SSL:
     if ms_oauth.is_ms(mb):
         tok = ms_oauth.access_token(mb)
         M.authenticate("XOAUTH2", lambda _: ms_oauth.xoauth2(mb["username"], tok))
+    elif google_oauth.is_google(mb):
+        tok = google_oauth.access_token(mb)
+        M.authenticate("XOAUTH2", lambda _: google_oauth.xoauth2(mb["username"], tok))
     else:
         M.login(mb["username"], crypto.dec(mb.get("password_enc")) or "")
     return M

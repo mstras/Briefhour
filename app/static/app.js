@@ -518,8 +518,8 @@ async function loadSettings() {
     ${can("inbox") ? `<div class="card" id="mbCard"><h2>My mailbox</h2>
       <p class="small muted">PointOne reads your mailbox read-only and only you see its contents — administrators included.</p>
       <form id="mbForm" class="form-grid">
-        <label>Sign-in</label><select name="auth"><option value="password">IMAP password / app password</option><option value="xoauth2_ms">Microsoft 365 / Outlook.com</option></select>
-        <label>Server</label><input name="host" placeholder="imap.example.com (Microsoft: outlook.office365.com)">
+        <label>Sign-in</label><select name="auth"><option value="password">IMAP password / app password</option><option value="xoauth2_ms">Microsoft 365 / Outlook.com</option><option value="xoauth2_google">Google / Gmail</option></select>
+        <label>Server</label><input name="host" placeholder="imap.example.com">
         <label>Port</label><input name="port" type="number" min="1" max="65535">
         <label>Mailbox address</label><input name="username" autocomplete="off">
         <label class="pwrow">Password</label><input class="pwrow" name="password" type="password" autocomplete="new-password">
@@ -530,6 +530,7 @@ async function loadSettings() {
       </form>
       <div id="mbStatus" class="small" style="margin-top:8px"></div>
       <div id="msBox" style="margin-top:8px"></div>
+      <div id="gBox" style="margin-top:8px"></div>
     </div>` : ""}
     ${can("inbox") ? `<div class="card"><h2>Folder → client mapping</h2>${dl([
       ["Pattern", `<code>${esc(s.folders.pattern)}</code>`],
@@ -763,27 +764,50 @@ async function initMailbox() {
   for (const k of ["auth", "host", "port", "username", "folders_mode", "since_days"]) f[k].value = m[k] ?? "";
   f.active.checked = m.active;
   f.password.placeholder = m.password_set ? "•••••••• saved — leave blank to keep" : "app password";
-  const toggle = () => { const ms = f.auth.value === "xoauth2_ms"; $$(".pwrow", f).forEach((x) => x.classList.toggle("hidden", ms)); if (ms && !f.host.value) f.host.value = "outlook.office365.com"; };
+  const HOSTS = { xoauth2_ms: "outlook.office365.com", xoauth2_google: "imap.gmail.com" };
+  const toggle = () => {
+    const oauth = f.auth.value !== "password";
+    $$(".pwrow", f).forEach((x) => x.classList.toggle("hidden", oauth));
+    if (oauth && (!f.host.value || Object.values(HOSTS).includes(f.host.value))) f.host.value = HOSTS[f.auth.value];
+    renderOAuth(m, f);
+  };
   f.auth.onchange = toggle; toggle();
   const st = m.status;
   $("#mbStatus").innerHTML = !st.configured ? `<span class="warn-text">Not set up yet.</span>` : st.last_error ? `<span class="warn-text">Last sync failed: ${esc(st.last_error)}</span>`
     : `<span class="ok-text">●</span> Last sync ${esc(st.last_run || "pending")} · ${st.imported} messages imported`;
-  const ms = m.microsoft;
-  $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" ? "" : ms.connected ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
-    : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Your administrator needs to set MS_CLIENT_ID first.</span>`;
-  $("#msConn")?.addEventListener("click", msConnect);
-  $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); initMailbox(); } });
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const body = { auth: f.auth.value, host: f.host.value, port: +f.port.value || 993, username: f.username.value, folders_mode: f.folders_mode.value || "auto",
-      since_days: +f.since_days.value || 14, active: f.active.checked, ...(f.password.value ? { password: f.password.value } : {}) };
-    try { await api("/api/me/mailbox", { method: "PUT", body }); f.password.value = ""; toast("Mailbox saved"); initMailbox(); } catch (err) { toast(err.message, 5000); }
+    try { await saveMailbox(f); toast("Mailbox saved"); initMailbox(); } catch (err) { toast(err.message, 5000); }
   };
   $("#mbTest").onclick = async () => {
     $("#mbStatus").textContent = "Connecting…";
     try { const r = await api("/api/me/mailbox/test", { method: "POST" }); $("#mbStatus").innerHTML = `<span class="ok-text">✓ Connected — ${r.folders} folders found.</span> Use Sync to import.`; }
     catch (err) { $("#mbStatus").innerHTML = `<span class="warn-text">${esc(err.message)}</span>`; }
   };
+}
+
+function saveMailbox(f) {
+  const body = { auth: f.auth.value, host: f.host.value, port: +f.port.value || 993, username: f.username.value, folders_mode: f.folders_mode.value || "auto",
+    since_days: +f.since_days.value || 14, active: f.active.checked, ...(f.password.value ? { password: f.password.value } : {}) };
+  return api("/api/me/mailbox", { method: "PUT", body }).then((r) => { f.password.value = ""; return r; });
+}
+function renderOAuth(m, f) {
+  const ms = m.microsoft, g = m.google;
+  $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" ? "" : ms.connected && m.auth === "xoauth2_ms" ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
+    : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Your administrator needs to set MS_CLIENT_ID first.</span>`;
+  $("#msConn")?.addEventListener("click", async () => { try { await saveMailbox(f); msConnect(); } catch (err) { toast(err.message, 5000); } });
+  $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); initMailbox(); } });
+  const sameAddr = (f.username.value || "").trim().toLowerCase() === (m.username || "").trim().toLowerCase();
+  $("#gBox").innerHTML = f.auth.value !== "xoauth2_google" ? "" : g.connected && m.auth === "xoauth2_google" && sameAddr
+    ? `<span class="ok-text">● Google account connected</span> <button class="ghost" id="gDisc">Disconnect</button>`
+    : g.configured ? `<button id="gConn" class="google-btn">Sign in with Google</button>
+        <div class="small muted" style="margin-top:6px">Google will ask to allow full Gmail access — that's the only permission that covers IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.</div>`
+    : `<span class="warn-text">Your administrator needs to set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first${g.redirect_uri ? ` (redirect URI: <code>${esc(g.redirect_uri)}</code>)` : ""}.</span>`;
+  $("#gConn")?.addEventListener("click", async () => {
+    try { await saveMailbox(f); const r = await api("/api/oauth/google/start", { method: "POST" }); location.assign(r.url); }
+    catch (err) { toast(err.message, 6000); }
+  });
+  $("#gDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Google account? PointOne's access is also revoked at Google.")) { await api("/api/oauth/google/disconnect", { method: "POST" }); initMailbox(); } });
 }
 
 // ---------- users (admin) ----------
@@ -995,4 +1019,15 @@ document.addEventListener("click", (ev) => {
   if (t.closest("[data-open-ai-policy]")) $("#aiDlg").showModal();
 });
 $("#tMoreExports").onclick = () => { showTab("settings"); setTimeout(() => $("#expCard")?.scrollIntoView({ behavior: "smooth" }), 400); };
-boot().catch(() => {});
+// back from Google sign-in: show the outcome once, then tidy the address bar
+const OAUTH_BACK = (() => {
+  const q = new URLSearchParams(location.search), ok = q.get("google") === "connected", err = q.get("google_error");
+  if (!ok && !err) return null;
+  history.replaceState(null, "", location.pathname + location.hash);
+  return { ok, err };
+})();
+boot().then(() => {
+  if (!OAUTH_BACK) return;
+  if (OAUTH_BACK.ok) toast("Google account connected — use Sync to import mail", 5000); else toast(OAUTH_BACK.err, 8000);
+  if (can("inbox")) showTab("settings");
+}).catch(() => { if (OAUTH_BACK?.err) toast(OAUTH_BACK.err, 8000); });

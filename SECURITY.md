@@ -14,7 +14,8 @@ The **Settings → Security & compliance** panel checks most of these automatica
 - [ ] Encrypt the host disk or volume.
 - [ ] Schedule **encrypted backups**, keep one off-site, and test a restore.
 - [ ] Optionally add your proxy's SSO or VPN in front of PointOne as a second layer.
-- [ ] Use mail app passwords or Microsoft 365 OAuth, never a primary account password.
+- [ ] Use Microsoft 365 or Google sign-in (OAuth), or a mail app password — never a primary account password.
+- [ ] With Google sign-in, set `PUBLIC_URL` to PointOne's HTTPS address and keep the OAuth client's audience Internal.
 - [ ] Give API tokens the smallest scope that works and an expiry date, and revoke unused ones.
 - [ ] Keep the image current (`docker compose pull` / rebuild) for security fixes.
 - [ ] If AI is on, use only internal models or paid no-training APIs (see README).
