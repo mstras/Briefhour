@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
+from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -546,8 +546,8 @@ def settings():
         "microsoft": ms_oauth.status(mb),
         "google": google_oauth.status(mb),
         "is_admin": accounts.can("admin"),
-        "folders": {"pattern": e("FOLDER_PATTERN", "Clients/{client}/{matter}"),
-                    "auto_create": e("FOLDER_AUTO_CREATE", "1") == "1"},
+        "folders": {"pattern": config.get("FOLDER_PATTERN"),
+                    "auto_create": config.get("FOLDER_AUTO_CREATE") == "1"},
         "ai": {**ai.status(), "ack_phrase": ai.ACK_PHRASE, "providers": ai.PROVIDERS},
     }
 
@@ -580,6 +580,41 @@ def ms_disconnect():
     ms_oauth.disconnect(_my_mailbox())
     audit.log("mailbox.microsoft_disconnected")
     return {"ok": True}
+
+
+# ---------- Mail setup (firm-wide, administrators) ----------
+class MailSetupIn(BaseModel):
+    values: dict[str, str | None] = {}
+    clear: list[str] = []
+
+
+def _mail_setup_view(request: Request) -> dict:
+    base = _base_url(request)
+    return {"fields": config.describe(),
+            "google_redirect_uri": google_oauth.redirect_uri(base),
+            "google_redirect_fixed": bool(config.get("PUBLIC_URL")),
+            "mailboxes": {"microsoft": db.query("SELECT COUNT(*) n FROM mailboxes WHERE ms_refresh_token IS NOT NULL", one=True)["n"],
+                          "google": db.query("SELECT COUNT(*) n FROM mailboxes WHERE google_refresh_token IS NOT NULL", one=True)["n"]}}
+
+
+@app.get("/api/admin/mail-setup")
+def mail_setup_get(request: Request):
+    return _mail_setup_view(request)
+
+
+@app.put("/api/admin/mail-setup")
+def mail_setup_put(body: MailSetupIn, request: Request):
+    try:
+        changed = config.set_many(body.values, body.clear)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    out = _mail_setup_view(request)
+    if changed:
+        audit.log("settings.mail_setup_changed", keys=changed)   # names only, never values
+    if {"FOLDER_PATTERN", "FOLDER_AUTO_CREATE"} & set(changed):
+        out["remapped"] = folders.remap_stored()
+    out["changed"] = changed
+    return out
 
 
 # ---------- Google / Gmail sign-in ----------

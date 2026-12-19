@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import crypto, db
+from . import config, crypto, db
 
 log = logging.getLogger("ms_oauth")
 SCOPE = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
@@ -24,7 +24,7 @@ _lock = threading.Lock()
 
 def _tenant() -> str:
     # organizations = work/school (Microsoft 365); consumers = Outlook.com; common = both
-    return os.environ.get("MS_TENANT", "organizations")
+    return config.get("MS_TENANT")
 
 
 def _post(path: str, data: dict) -> dict:
@@ -47,14 +47,14 @@ def is_ms(mb: dict | None) -> bool:
 
 def status(mb: dict | None) -> dict:
     flow = _flows.get(mb["id"], {"state": "idle"}) if mb else {"state": "idle"}
-    return {"enabled": is_ms(mb), "client_id_set": bool(os.environ.get("MS_CLIENT_ID")),
+    return {"enabled": is_ms(mb), "client_id_set": bool(config.get("MS_CLIENT_ID")),
             "connected": bool(mb and mb.get("ms_refresh_token")), **flow}
 
 
 def start(mb: dict) -> dict:
-    cid = os.environ.get("MS_CLIENT_ID")
+    cid = config.get("MS_CLIENT_ID")
     if not cid:
-        raise RuntimeError("MS_CLIENT_ID is not set")
+        raise RuntimeError("Microsoft sign-in is not set up yet: an administrator needs to add the application ID in Settings → Mail setup.")
     r = _post("devicecode", {"client_id": cid, "scope": SCOPE})
     if "device_code" not in r:
         raise RuntimeError(r.get("error_description") or r.get("error") or "device code request failed")
@@ -107,7 +107,7 @@ def access_token(mb: dict) -> str:
     rt = crypto.dec(mb.get("ms_refresh_token"))
     if not rt:
         raise RuntimeError("Microsoft account not connected (Settings → My account → Connect Microsoft account)")
-    t = _post("token", {"grant_type": "refresh_token", "client_id": os.environ.get("MS_CLIENT_ID", ""),
+    t = _post("token", {"grant_type": "refresh_token", "client_id": config.get("MS_CLIENT_ID"),
                         "refresh_token": rt, "scope": SCOPE})
     if "access_token" not in t:
         raise RuntimeError("Microsoft token refresh failed: " + (t.get("error_description") or t.get("error", "?"))[:200])

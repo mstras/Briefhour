@@ -87,7 +87,7 @@ with client() as jane:
     assert mb["host"] == "imap.gmail.com" and mb["auth"] == "xoauth2_google"
     g = jane.get("/api/me/mailbox").json()["google"]
     assert g["configured"] is False and g["connected"] is False and g["redirect_uri"].endswith("/api/oauth/google/callback")
-    r = jane.post("/api/oauth/google/start"); assert r.status_code == 400 and "GOOGLE_CLIENT_ID" in r.json()["detail"]
+    r = jane.post("/api/oauth/google/start"); assert r.status_code == 400 and "Mail setup" in r.json()["detail"]
     print("1 Gmail mailbox defaults to imap.gmail.com; sign-in refuses until the firm configures a Google client ✓")
 
     # 2. the Google URL: PKCE, offline access, mail scope, login hint, redirect from PUBLIC_URL

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-19
+
+### Mail setup in the app
+- New administrator card **Settings → Mail setup**: Microsoft 365 sign-in (application ID, tenant), Google sign-in
+  (client ID, client secret, public address, with the redirect URI to copy) and firm mail rules (firm domains, other
+  firm addresses, folder pattern, auto-create clients from folder names, check-for-mail interval)
+- Changes take effect immediately — no `.env` edits or restarts
+- Values saved in the app override `.env`; `.env` still works as a fallback, and each field shows where its value comes from
+- The Google client secret is stored encrypted and never sent back to the browser
+- Values are validated (all or nothing); every change is audited by setting name, never value
+- A new folder pattern is re-applied at once to known folders and to email not yet billed; manual mappings are kept
+- Before changing a sign-in app that people are already connected with, the card says how many will need to sign in again
+
 ## 0.3.0 — 2026-12-19
 
 ### Gmail and Google Workspace

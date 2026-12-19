@@ -11,14 +11,14 @@ import threading
 import time
 from email.policy import default as default_policy
 
-from . import crypto, db, folders, google_oauth, matching, ms_oauth
+from . import config, crypto, db, folders, google_oauth, matching, ms_oauth
 
 log = logging.getLogger("imap")
 _locks: dict[int, threading.Lock] = {}
 
 
 def interval() -> int:
-    return int(os.environ.get("IMAP_POLL_SECONDS", "120"))
+    return int(config.get("IMAP_POLL_SECONDS") or 120)
 
 
 def mailboxes() -> list[dict]:
@@ -83,7 +83,7 @@ def parse_message(raw: bytes, folder: str, uid: int | None, own_address: str, fo
         sent = dt.datetime.now(dt.timezone.utc)
     subject = str(msg.get("Subject", "") or "")
     mid = str(msg.get("Message-ID", "") or "").strip() or f"<no-id-{folder}-{uid}-{sent.timestamp()}>"
-    own = {a.strip().lower() for a in [own_address] + os.environ.get("OWN_ADDRESSES", "").split(",") if a.strip()}
+    own = {a.strip().lower() for a in [own_address] + config.get("OWN_ADDRESSES").replace(";", ",").split(",") if a.strip()}
     direction = "out" if folder_special == "sent" or from_addr.lower() in own else "in"
     fresh = _QUOTE_SPLIT.split("\n" + body, maxsplit=1)[0].strip()
     return {

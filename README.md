@@ -116,10 +116,22 @@ PointOne is tested against the folder conventions of Exchange, Microsoft 365, Ou
 
 1. In Microsoft Entra ID, go to **App registrations → New registration**. Under **Authentication**, set **Allow public client flows** to *Yes*.
 2. Under **API permissions**, add the delegated permission **IMAP.AccessAsUser.All** (Office 365 Exchange Online), plus `offline_access`, then grant consent.
-3. In `.env`, set `MS_CLIENT_ID=<application id>`. For Outlook.com accounts, also set `MS_TENANT=consumers`.
+3. In PointOne, go to **Settings → Mail setup → Microsoft 365 / Outlook.com** and enter the application (client) ID. For Outlook.com accounts, set the tenant to `consumers`.
 4. Each person goes to **Settings → My account**, chooses **Microsoft 365 / Outlook.com** as the sign-in, then **Connect Microsoft account**, opens the link, enters the code and signs in. PointOne keeps the refresh token encrypted and renews it automatically.
 
 On-premises Exchange with IMAP enabled works with an ordinary password.
+
+## Mail setup (administrators)
+
+Firm-wide mail settings live in **Settings → Mail setup**, so nothing has to be edited on the server or restarted when the firm adds Microsoft or Google sign-in, a new domain, or a different folder pattern. Each person still connects their own mailbox under **My account**.
+
+- **Microsoft 365 / Outlook.com:** application (client) ID and tenant.
+- **Google / Gmail:** client ID, client secret (stored encrypted, never shown again) and PointOne's public address, with the redirect URI to copy into Google.
+- **Firm mail rules:** firm email domains, other firm addresses, the folder pattern, whether folder names create clients, and how often to check for mail. A new folder pattern is applied straight away to every known folder and to email not yet billed; folders mapped by hand are left alone.
+
+Values saved here take priority over `.env`, and `.env` still works as a fallback (each field shows *from .env* or *default*), so existing installs need no changes. Every change is recorded in the audit trail by setting name, never by value.
+
+<img src="docs/screenshots/mail-setup.png" width="70%" alt="Mail setup: Microsoft, Google and firm mail rules">
 
 ## Gmail / Google Workspace
 
@@ -130,7 +142,7 @@ Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Gmail API**.
 2. Under **Google Auth Platform**, set the audience to **Internal** (Google Workspace). Under **Data access**, add the scope `https://mail.google.com/`.
 3. Under **Clients**, create an OAuth client of type **Web application**, with the authorized redirect URI `https://<your PointOne address>/api/oauth/google/callback`.
-4. In `.env`, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (or `GOOGLE_CLIENT_SECRET_FILE` for a Docker secret) and `PUBLIC_URL=https://<your PointOne address>`.
+4. In PointOne, go to **Settings → Mail setup → Google / Gmail** and enter the client ID, client secret and PointOne's public `https://` address. The card shows the exact redirect URI to paste into Google.
 5. Each person goes to **Settings → My account**, chooses **Google / Gmail** as the sign-in, and presses **Sign in with Google**.
 
 <img src="docs/screenshots/mailbox-google.png" width="70%" alt="My mailbox set to Google / Gmail with a Sign in with Google button">

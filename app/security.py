@@ -168,11 +168,12 @@ def checklist() -> list[dict]:
     last = db.get_setting("retention_last_run")
     add("retention", last and (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last)).days < 2,
         "Retention schedule running", f"Last run: {last or 'never'}.")
-    if e("GOOGLE_CLIENT_ID"):
-        pu = e("PUBLIC_URL", "")
+    from . import config
+    if config.get("GOOGLE_CLIENT_ID"):
+        pu = config.get("PUBLIC_URL")
         add("google_redirect", pu.startswith("https://"), "Google sign-in returns to a fixed HTTPS address",
             f"Google sends users back to {pu.rstrip('/')}/api/oauth/google/callback." if pu.startswith("https://") else
-            "Set PUBLIC_URL to PointOne's https:// address so Google's redirect can't be steered by request headers.")
+            "Set PointOne's public https:// address in Settings → Mail setup so Google's redirect can't be steered by request headers.")
     v = audit.verify()
     add("audit", v["ok"], "Audit trail intact", f"{v['checked']} entries verified." if v["ok"] else
         f"Chain broken at entry {v.get('broken_at')}: {v.get('reason')}. Investigate (ABA Formal Op. 483).", "critical")

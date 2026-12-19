@@ -194,3 +194,8 @@ button.small, .button.small { font-size: 12px; padding: 3px 8px; }
 
 .google-btn { background: #fff; color: #1f1f1f; border: 1px solid #747775; font-weight: 500; }
 .google-btn:hover { background: #f2f2f2; }
+
+.mail-sec { border-top: 1px solid var(--line, #e5e7eb); padding-top: 12px; margin-top: 14px; }
+.mail-sec h3 { margin: 0 0 4px; font-size: 15px; }
+.mail-sec .form-grid input:not([type=checkbox]) { width: 100%; max-width: 460px; }
+code.copyable { user-select: all; word-break: break-all; }

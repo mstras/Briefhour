@@ -535,6 +535,7 @@ async function loadSettings() {
     ${can("inbox") ? `<div class="card"><h2>Folder → client mapping</h2>${dl([
       ["Pattern", `<code>${esc(s.folders.pattern)}</code>`],
       ["Unknown names", s.folders.auto_create ? "Create the client / matter automatically" : "Ignore (map manually)"]])}
+      ${can("admin") ? `<div class="small muted" style="margin-bottom:6px">Change these under Mail setup → Firm mail rules.</div>` : ""}
       <div class="small muted">Example: a folder <code>Clients/Acme Logistics/Warehouse lease</code> tags its email to client “Acme Logistics”, matter “Warehouse lease”. Sub-folders inherit. Outlook folders nested under Inbox work too.</div>
     </div>` : ""}
     <div class="card"><h2>AI ${a.enabled ? '<span class="ok-text small">● on</span>' : '<span class="muted small">off</span>'}</h2>${dl([
@@ -598,7 +599,7 @@ async function loadSettings() {
   if (!can("export")) $("#expCard").remove();
   if (!can("admin")) { $("#tokCard").remove(); $("#hookCard").remove(); }
   initIntegrations();
-  if (can("admin")) initCompliance().then(initUsers);
+  if (can("admin")) initCompliance().then(initUsers).then(initMailSetup);
 }
 const LVL = { ok: ["✓", "ok-text"], warn: ["!", "warn-text"], critical: ["✕", "warn-text"], info: ["i", "muted"] };
 async function initCompliance() {
@@ -794,7 +795,7 @@ function saveMailbox(f) {
 function renderOAuth(m, f) {
   const ms = m.microsoft, g = m.google;
   $("#msBox").innerHTML = f.auth.value !== "xoauth2_ms" ? "" : ms.connected && m.auth === "xoauth2_ms" ? `<span class="ok-text">● Microsoft account connected</span> <button class="ghost" id="msDisc">Disconnect</button>`
-    : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">Your administrator needs to set MS_CLIENT_ID first.</span>`;
+    : ms.client_id_set ? `<button id="msConn">Connect Microsoft account</button>` : `<span class="warn-text">An administrator needs to set up Microsoft sign-in first (Settings → Mail setup).</span>`;
   $("#msConn")?.addEventListener("click", async () => { try { await saveMailbox(f); msConnect(); } catch (err) { toast(err.message, 5000); } });
   $("#msDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Microsoft account?")) { await api("/api/oauth/ms/disconnect", { method: "POST" }); initMailbox(); } });
   const sameAddr = (f.username.value || "").trim().toLowerCase() === (m.username || "").trim().toLowerCase();
@@ -802,7 +803,7 @@ function renderOAuth(m, f) {
     ? `<span class="ok-text">● Google account connected</span> <button class="ghost" id="gDisc">Disconnect</button>`
     : g.configured ? `<button id="gConn" class="google-btn">Sign in with Google</button>
         <div class="small muted" style="margin-top:6px">Google will ask to allow full Gmail access — that's the only permission that covers IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.</div>`
-    : `<span class="warn-text">Your administrator needs to set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first${g.redirect_uri ? ` (redirect URI: <code>${esc(g.redirect_uri)}</code>)` : ""}.</span>`;
+    : `<span class="warn-text">An administrator needs to set up Google sign-in first (Settings → Mail setup).</span>`;
   $("#gConn")?.addEventListener("click", async () => {
     try { await saveMailbox(f); const r = await api("/api/oauth/google/start", { method: "POST" }); location.assign(r.url); }
     catch (err) { toast(err.message, 6000); }
@@ -811,6 +812,60 @@ function renderOAuth(m, f) {
 }
 
 // ---------- users (admin) ----------
+// ---------- mail setup (admin) ----------
+const MAIL_SECTIONS = {
+  microsoft: ["Microsoft 365 / Outlook.com", "Lets people choose “Microsoft 365 / Outlook.com” for their mailbox. Register an app in Microsoft Entra ID (see the README)."],
+  google: ["Google / Gmail", "Lets people choose “Google / Gmail” and press “Sign in with Google”. Create a Web application client in Google Cloud (see the README)."],
+  firm: ["Firm mail rules", "Apply to every mailbox."],
+};
+async function initMailSetup() {
+  const d = await api("/api/admin/mail-setup");
+  const card = $("#mailSetupCard") || (() => { $("#usersCard").insertAdjacentHTML("afterend", `<div class="card" id="mailSetupCard"></div>`); return $("#mailSetupCard"); })();
+  const src = (f) => f.source === "app" ? "" : f.source === "environment" ? `<span class="tag" title="Set in .env — saving here overrides it">from .env</span>`
+    : f.is_set ? `<span class="tag muted" title="Built-in default">default</span>` : "";
+  const input = (f) => f.kind === "bool" ? `<label class="check"><input type="checkbox" name="${f.key}" ${f.value === "1" ? "checked" : ""}> On</label>`
+    : f.kind === "secret" ? `<div><input type="password" name="${f.key}" autocomplete="new-password" placeholder="${f.is_set ? "•••••••• saved — type to replace" : "Paste the client secret"}">
+        ${f.source === "app" ? `<label class="check small"><input type="checkbox" data-clear="${f.key}"> Remove saved secret</label>` : ""}</div>`
+    : `<input name="${f.key}" ${f.kind === "int" ? 'type="number" min="30" max="86400"' : ""} value="${esc(f.value || "")}" placeholder="${esc(f.default || "")}" autocomplete="off">`;
+  const sec = (key) => {
+    const fs = d.fields.filter((f) => f.section === key);
+    const ready = key === "microsoft" ? fs.find((f) => f.key === "MS_CLIENT_ID").is_set
+      : key === "google" ? fs.find((f) => f.key === "GOOGLE_CLIENT_ID").is_set && fs.find((f) => f.key === "GOOGLE_CLIENT_SECRET").is_set : null;
+    return `<form class="mail-sec" data-sec="${key}">
+      <h3>${MAIL_SECTIONS[key][0]} ${ready === null ? "" : ready ? '<span class="ok-text small">● ready</span>' : '<span class="muted small">not set up</span>'}</h3>
+      <p class="small muted">${MAIL_SECTIONS[key][1]}</p>
+      <div class="form-grid">${fs.map((f) => `<label>${esc(f.label)} ${src(f)}</label><div>${input(f)}<div class="small muted">${esc(f.help)}</div></div>`).join("")}
+      ${key === "google" ? `<label>Redirect URI</label><div><code class="copyable">${esc(d.google_redirect_uri)}</code>
+        <div class="small ${d.google_redirect_fixed ? "muted" : "warn-text"}">${d.google_redirect_fixed ? "Add this exact address to the Google client’s authorized redirect URIs."
+          : "Set the public address above first; until then this is guessed from how you opened PointOne."}</div></div>` : ""}
+      <span></span><div><button>Save</button></div></div></form>`;
+  };
+  card.innerHTML = `<h2>Mail setup</h2>
+    <p class="small muted">Firm-wide settings for connecting mailboxes. Each person still connects their own mailbox under My account. Values saved here take effect immediately and override <code>.env</code>; clear a field to fall back to <code>.env</code> or the default.</p>
+    ${sec("microsoft")}${sec("google")}${sec("firm")}`;
+  $$(".mail-sec", card).forEach((form) => form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fs = d.fields.filter((f) => f.section === form.dataset.sec), values = {}, clear = [];
+    for (const f of fs) {
+      const el = form.elements[f.key];
+      if (f.kind === "bool") { const v = el.checked ? "1" : "0"; if (v !== f.value || f.source !== "app") values[f.key] = v; }
+      else if (f.kind === "secret") { if (el.value) values[f.key] = el.value; }
+      else if ((el.value || "") !== (f.value || "")) values[f.key] = el.value;
+    }
+    $$("[data-clear]", form).forEach((c) => c.checked && clear.push(c.dataset.clear));
+    if (!Object.keys(values).length && !clear.length) return toast("Nothing changed");
+    const conn = form.dataset.sec === "google" ? d.mailboxes.google : form.dataset.sec === "microsoft" ? d.mailboxes.microsoft : 0;
+    const idKey = form.dataset.sec === "google" ? ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] : ["MS_CLIENT_ID", "MS_TENANT"];
+    if (conn && (idKey.some((k) => k in values) || clear.some((k) => idKey.includes(k)))
+        && !confirm(`${conn} mailbox(es) are signed in with the current app. After this change those people will need to sign in again. Continue?`)) return;
+    try {
+      const r = await api("/api/admin/mail-setup", { method: "PUT", body: { values, clear } });
+      toast(r.changed.length ? "Mail setup saved" + (r.remapped ? ` — ${r.remapped.folders} folder(s) re-mapped, ${r.remapped.emails} email(s) re-tagged` : "") : "Nothing changed", 5000);
+      initMailSetup(); if (form.dataset.sec !== "firm" && can("inbox")) initMailbox();
+    } catch (err) { toast(err.message, 6000); }
+  });
+}
+
 async function initUsers() {
   const d = await api("/api/users");
   const cls = Object.entries(d.classes).map(([k, v]) => `<option value="${k}">${k} · ${esc(v)}</option>`).join("");

@@ -1,6 +1,6 @@
 """Map email addresses to a client/matter using address and @domain rules."""
 import os
-from . import db
+from . import config, db
 
 
 def _own_addresses() -> set[str]:
@@ -11,12 +11,12 @@ def _own_addresses() -> set[str]:
                                                  "WHERE username IS NOT NULL") if r["a"]}
     except Exception:
         pass
-    own |= {a.strip().lower() for a in os.environ.get("OWN_ADDRESSES", "").split(",") if a.strip()}
+    own |= {a.strip().lower() for a in config.get("OWN_ADDRESSES").replace(";", ",").split(",") if a.strip()}
     return {a for a in own if a}
 
 
 def _firm_domains() -> set[str]:
-    return {d.strip().lower().lstrip("@") for d in os.environ.get("FIRM_DOMAINS", "").split(",") if d.strip()}
+    return {d.strip().lower().lstrip("@") for d in config.get("FIRM_DOMAINS").replace(";", ",").split(",") if d.strip()}
 
 
 def counterparties(direction: str, from_addr: str, to_addrs: str, cc_addrs: str) -> list[str]:

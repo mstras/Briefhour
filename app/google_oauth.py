@@ -6,7 +6,7 @@ Google's device-code flow does not allow Gmail scopes, so this uses a browser re
 
 Setup (once per firm): in Google Cloud, create a project, enable the Gmail API, configure the OAuth consent screen as
 "Internal" (Workspace), create an OAuth client of type "Web application" with the redirect URI
-<PUBLIC_URL>/api/oauth/google/callback, then set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (or GOOGLE_CLIENT_SECRET_FILE).
+<PUBLIC_URL>/api/oauth/google/callback, then enter the client ID and secret in Settings → Mail setup (or set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).
 """
 import base64
 import hashlib
@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import crypto, db
+from . import config, crypto, db
 
 log = logging.getLogger("google_oauth")
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -37,19 +37,11 @@ _lock = threading.Lock()
 
 
 def client_id() -> str:
-    return os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    return config.get("GOOGLE_CLIENT_ID")
 
 
 def client_secret() -> str:
-    path = os.environ.get("GOOGLE_CLIENT_SECRET_FILE")
-    if path:
-        try:
-            with open(path) as f:
-                return f.read().strip()
-        except OSError:
-            log.warning("GOOGLE_CLIENT_SECRET_FILE could not be read")
-            return ""
-    return os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    return config.get("GOOGLE_CLIENT_SECRET")
 
 
 def configured() -> bool:
@@ -58,7 +50,7 @@ def configured() -> bool:
 
 def redirect_uri(base: str) -> str:
     """PUBLIC_URL wins over the request's own address, so a proxy can't change what is sent to Google."""
-    return (os.environ.get("PUBLIC_URL") or base).rstrip("/") + "/api/oauth/google/callback"
+    return (config.get("PUBLIC_URL") or base).rstrip("/") + "/api/oauth/google/callback"
 
 
 def is_google(mb: dict | None) -> bool:
@@ -68,7 +60,7 @@ def is_google(mb: dict | None) -> bool:
 def status(mb: dict | None, base: str = "") -> dict:
     return {"enabled": is_google(mb), "configured": configured(),
             "connected": bool(mb and mb.get("google_refresh_token")),
-            "redirect_uri": redirect_uri(base) if base or os.environ.get("PUBLIC_URL") else None}
+            "redirect_uri": redirect_uri(base) if base or config.get("PUBLIC_URL") else None}
 
 
 def _post(url: str, data: dict) -> dict:
@@ -98,7 +90,7 @@ def _prune() -> None:
 def start(mb: dict, user_id: int, base: str) -> str:
     """Begin a sign-in for this user's mailbox; returns the Google URL to send the browser to."""
     if not configured():
-        raise RuntimeError("Google sign-in is not set up: your administrator needs to set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.")
+        raise RuntimeError("Google sign-in is not set up yet: an administrator needs to add the Google client in Settings → Mail setup.")
     if not is_google(mb):
         raise RuntimeError("Save your mailbox with sign-in set to Google first.")
     verifier = _b64url(secrets.token_bytes(48))

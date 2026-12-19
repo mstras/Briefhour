@@ -10,7 +10,7 @@ import datetime as dt
 import os
 import re
 
-from . import db
+from . import config, db
 
 # ---------- modified UTF-7 ----------
 
@@ -159,7 +159,7 @@ def _seg_regex(seg: str) -> str:
 def compile_patterns(spec: str | None = None) -> list[re.Pattern]:
     """FOLDER_PATTERN may hold several patterns separated by ';'. Each is tried with and without the matter part,
     and with or without a leading Inbox/ (Outlook users often nest client folders under the Inbox)."""
-    spec = spec if spec is not None else os.environ.get("FOLDER_PATTERN", "Clients/{client}/{matter}")
+    spec = spec if spec is not None else config.get("FOLDER_PATTERN")
     out = []
     for pat in [p.strip().strip("/") for p in spec.split(";") if p.strip()]:
         if "{client}" not in pat:
@@ -193,7 +193,7 @@ def match_path(path: str, patterns: list[re.Pattern] | None = None) -> tuple[str
 
 
 def _auto_create() -> bool:
-    return os.environ.get("FOLDER_AUTO_CREATE", "1") == "1"
+    return config.get("FOLDER_AUTO_CREATE") == "1"
 
 
 def resolve(client_name: str, matter_name: str | None) -> tuple[int | None, int | None]:
@@ -270,6 +270,24 @@ def refresh(listing: list[dict], user_id: int) -> list[dict]:
                        (user_id, f["raw_name"], f["path"], f["delimiter"], " ".join(f["flags"]), special, int(f["selectable"]),
                         cid, mid, src, now))
     return db.query("SELECT * FROM folders WHERE user_id=? ORDER BY path COLLATE NOCASE", (user_id,))
+
+
+def remap_stored() -> dict:
+    """Re-apply the folder pattern to every folder already known (all users), without contacting any mail server.
+    Manual mappings are left alone. Not-yet-billed emails in folders that gained or changed a mapping are re-tagged."""
+    pats = compile_patterns()
+    changed = retagged = 0
+    for f in db.query("SELECT * FROM folders WHERE special='other' AND COALESCE(map_source,'') != 'manual'"):
+        cname, mname = match_path(f["path"], pats)
+        cid, mid = resolve(cname, mname) if cname else (None, None)
+        src = "pattern" if cid else None
+        if (cid, mid, src) == (f["client_id"], f["matter_id"], f["map_source"]):
+            continue
+        db.execute("UPDATE folders SET client_id=?, matter_id=?, map_source=? WHERE id=?", (cid, mid, src, f["id"]))
+        changed += 1
+        if cid:
+            retagged += apply_mapping_to_emails(f["path"], f["user_id"])
+    return {"folders": changed, "emails": retagged}
 
 
 def mapping_for(path: str, user_id: int) -> tuple[int | None, int | None]:
