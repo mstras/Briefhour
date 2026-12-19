@@ -8,7 +8,7 @@ Mail setup and firm branding managed in the app.
 Pull and restart. Existing `.env` values keep working and show as "from .env" in Settings; values saved in the app
 take priority.
 
-### 
+### Mail setup in the app
 - New administrator card **Settings → Mail setup**: Microsoft 365 sign-in (application ID, tenant), Google sign-in
   (client ID, client secret, public address, with the redirect URI to copy) and firm mail rules (firm domains, other
   firm addresses, folder pattern, auto-create clients from folder names, check-for-mail interval)
@@ -22,7 +22,7 @@ take priority.
   everyone's sign-in choices and can't be started; mailboxes already using it pause with a reason and resume
   (sign-in kept) when it's turned back on
 
-### 
+### Firm branding
 - New administrator card **Settings → Firm & branding**: logo, firm name and accent color replace the PointOne mark
   at the top left, on the sign-in page and in the browser tab ("Firm · PointOne")
 - Logo: PNG, JPEG or WebP under 512 KB, checked by content; SVG refused (can carry script); served with nosniff
@@ -33,7 +33,7 @@ take priority.
 
 ## 0.3.0 — 2026-12-19
 
-### 
+### Gmail and Google Workspace
 - **Sign in with Google** for each person's mailbox (OAuth2 authorization code with PKCE, IMAP over SASL XOAUTH2).
   Google no longer accepts regular passwords from mail apps; this replaces app passwords for Workspace firms.
 - The sign-in is accepted only for the same signed-in PointOne user who started it, only for the mailbox address on
