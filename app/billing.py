@@ -66,7 +66,12 @@ def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) 
             "VALUES(?,?,?,?,?,?,?)",
             (_next_number(), client_id, matter_id, dt.date.today().isoformat(), start, end, total))
         inv_id = cur.lastrowid
-        conn.executemany("UPDATE time_entries SET invoice_id=? WHERE id=?", [(inv_id, e["id"]) for e in entries])
+        # Claim only time that is still unbilled: if another invoice took any of it meanwhile, cancel this one.
+        claimed = sum(conn.execute("UPDATE time_entries SET invoice_id=? WHERE id=? AND invoice_id IS NULL",
+                                   (inv_id, e["id"])).rowcount for e in entries)
+        if claimed != len(entries):
+            conn.rollback()
+            raise ValueError("Some of this time was just billed on another invoice. Refresh and try again.")
         conn.commit()
         return inv_id
     finally:

@@ -86,7 +86,9 @@ def _deny(code: int, detail: str, reason: str | None = None) -> JSONResponse:
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    p = request.url.path
+    # The path the router will use. Never request.url here: it is rebuilt from the client's Host header, so a forged
+    # Host could make a protected address look public (CVE-2026-48710).
+    p = request.scope["path"]
     audit.ip_var.set(request.client.host if request.client else None)
     if p.startswith("/api/v1"):
         tok = (request.headers.get("authorization") or "")[7:].strip()
