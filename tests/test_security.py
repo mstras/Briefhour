@@ -17,12 +17,21 @@ print("1 refuses to start without password ✓")
 from fastapi.testclient import TestClient
 from app.main import app
 from app import db, imap_sync, audit, retention, security, crypto, services
+
+
+def _bill(c, body):
+    """Draft, then issue, as the invoice screen does."""
+    r = c.post("/api/invoices", json=body)
+    if r.status_code == 200:
+        assert c.post(f"/api/invoices/{r.json()['id']}/issue", json={}).status_code == 200
+    return r
+
 _STORE = lambda e, uid=1: imap_sync.store(e, uid)
 
 def login(c):
     assert c.post("/api/login", json={"password": "correct horse battery staple"}).status_code == 200
 
-with TestClient(app, base_url="https://pointone.test") as c:
+with TestClient(app, base_url="https://briefhour.test") as c:
     # 3. lockout
     for i in range(5):
         assert c.post("/api/login", json={"password": "nope"}).status_code == 401
@@ -59,19 +68,19 @@ with TestClient(app, base_url="https://pointone.test") as c:
 
     # 8. origin check
     assert c.post("/api/clients", json={"name": "X"}, headers={"Origin": "https://evil.example"}).status_code == 403
-    assert c.post("/api/clients", json={"name": "Acme"}, headers={"Origin": "https://pointone.test"}).status_code == 200
+    assert c.post("/api/clients", json={"name": "Acme"}, headers={"Origin": "https://briefhour.test"}).status_code == 200
     print("8 cross-site writes blocked ✓")
 
     # 10. invoices immutable, soft void
     cid = db.query("SELECT id FROM clients WHERE name='Acme'", one=True)["id"]
     t1 = c.post("/api/entries", json={"client_id": cid, "tenths": 5, "work_date": "2026-12-10", "narrative": "Draft merger agreement.", "email_id": eid}).json()["id"]
-    inv = c.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
+    inv = _bill(c, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
     c.delete(f"/api/invoices/{inv}?reason=wrong rate")
     il = c.get("/api/invoices").json(); assert il[0]["status"] == "void" and il[0]["void_reason"] == "wrong rate"
     c.put(f"/api/entries/{t1}", json={"client_id": cid, "tenths": 5, "work_date": "2026-12-10", "narrative": "Revise merger agreement."})
     old = c.get(f"/invoices/{inv}.html").text
     assert "Draft merger agreement." in old and "VOID" in old and "Revise" not in old
-    inv2 = c.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
+    inv2 = _bill(c, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
     nums = [i["number"] for i in c.get("/api/invoices").json()]; assert len(set(nums)) == 2, nums
     assert c.delete(f"/api/invoices/{inv}").status_code == 409  # already void
     print("10 bills kept exactly as issued; void keeps record; numbers never reused ✓")
@@ -165,7 +174,7 @@ with TestClient(app, base_url="https://pointone.test") as c:
     assert c.get("/api/status").status_code == 401
     security.time.time = real
     login(c)
-    c2 = TestClient(app, base_url="https://pointone.test"); login(c2)
+    c2 = TestClient(app, base_url="https://briefhour.test"); login(c2)
     assert c.post("/api/logout-everywhere").status_code == 200
     assert c2.get("/api/status").status_code == 401
     print("5/6 idle timeout + sign out everywhere ✓")
@@ -175,12 +184,12 @@ with TestClient(app, base_url="https://pointone.test") as c:
     assert c.post("/api/backup", json={"passphrase": "short"}).status_code == 400
     b = c.post("/api/backup", json={"passphrase": "a long backup passphrase"})
     assert b.status_code == 200 and b.content.startswith(b"P1BK1") and b"Merger" not in b.content
-    z = security.open_backup(b.content, "a long backup passphrase"); assert set(z.namelist()) == {"pointone.db", "data.key", "manifest.json"}
+    z = security.open_backup(b.content, "a long backup passphrase"); assert set(z.namelist()) == {"briefhour.db", "data.key", "manifest.json"}
     try:
         security.open_backup(b.content, "wrong passphrase!!"); raise SystemExit("wrong passphrase accepted")
     except ValueError:
         pass
-    tmp = tempfile.mkdtemp(); open(tmp + "/x.db", "wb").write(z.read("pointone.db"))
+    tmp = tempfile.mkdtemp(); open(tmp + "/x.db", "wb").write(z.read("briefhour.db"))
     assert sqlite3.connect(tmp + "/x.db").execute("SELECT COUNT(*) FROM invoices").fetchone()[0] == 2
     print("16 encrypted backup round-trip ✓")
 print("ALL OK")

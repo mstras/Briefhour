@@ -1,14 +1,14 @@
 services:
-  pointone:
+  briefhour:
     build: .
-    image: ${POINTONE_IMAGE:-pointone:latest}   # or ghcr.io/<owner>/pointone:latest from the release workflow
-    container_name: pointone
+    image: ${BRIEFHOUR_IMAGE:-${POINTONE_IMAGE:-briefhour:latest}}   # or ghcr.io/<owner>/briefhour:latest from the release workflow
+    container_name: briefhour
     restart: unless-stopped
     env_file: .env
     environment:
-      DATA_KEY_FILE: /run/secrets/pointone_data_key
+      DATA_KEY_FILE: /run/secrets/briefhour_data_key
     secrets:
-      - pointone_data_key
+      - briefhour_data_key
     ports:
       - "8787:8000"   # reach it only through your HTTPS reverse proxy; use "127.0.0.1:8787:8000" if the proxy runs on this host
     volumes:
@@ -16,17 +16,17 @@ services:
 
   # Optional internal model for the AI features (nothing leaves your server).
   # CPU-only works for small models (a few seconds per call); a GPU makes 8B+ models practical.
-  # .env: AI_PROVIDER=ollama  AI_BASE_URL=http://pointone-ollama:11434  AI_MODEL=llama3.2:3b  AI_POLICY_ACK=no-training-confirmed
+  # .env: AI_PROVIDER=ollama  AI_BASE_URL=http://briefhour-ollama:11434  AI_MODEL=llama3.2:3b  AI_POLICY_ACK=no-training-confirmed
   # Start with: docker compose --profile llm up -d
-  # then once: docker exec pointone-ollama ollama pull llama3.2:3b
+  # then once: docker exec briefhour-ollama ollama pull llama3.2:3b
   ollama:
     image: ollama/ollama:latest
-    container_name: pointone-ollama
+    container_name: briefhour-ollama
     restart: unless-stopped
     profiles: ["llm"]
     volumes:
       - ./ollama:/root/.ollama
 
 secrets:
-  pointone_data_key:
+  briefhour_data_key:
     file: ./secrets/data.key   # create once — see README → Deploy (owned by uid 1000, mode 600)

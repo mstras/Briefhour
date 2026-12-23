@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.0 — 2026-12-23
+
+PointOne is now **Briefhour**, with a new logo, and gains missed time, timers, expenses, draft bills and client billing rules.
+
+### Upgrading from 0.3.x
+1. Make an encrypted backup (Settings → Encrypted backup).
+2. **Stop the old container before switching to the new compose file:** run `docker compose down` first. The service and
+   container are renamed, and the old one would otherwise keep port 8787.
+3. Update the files, then `docker compose up -d`. Your `.env`, `data/` folder and `secrets/data.key` stay where they are.
+
+Using your own compose file? Changing the image tag is enough; you don't have to rename anything.
+
+What keeps working: `data/pointone.db` (used as is), the `POINTONE_IMAGE` setting, existing API tokens, older backups, and
+webhook receivers that check `X-PointOne-*` headers. Images are published under both `briefhour` and `pointone` for now.
+The database is updated on first start; to go back to 0.3.x, restore the backup from step 1.
+
+### Behavior that changed
+- **Create draft** replaces creating an invoice in one step. Nothing is numbered or final until you press **Issue bill**
+- Bills now include unbilled expenses
+- API: `POST /invoices` still issues in one step. It now includes expenses, and needs an `override` reason if the client's
+  rules stop the bill. Exports, `/changes` and invoice totals can include expense and discount lines
+- Saved export files name their format `briefhour-export`
+
+### Added
+- **Missed time:** your sent email with no time logged, grouped by conversation and day, with client and estimate filled in
+- **Timers:** start from the header on any device; several at once with one running
+- **Expenses:** UTBMS expense codes, quantity × price, on invoices, LEDES, exports, API and webhooks
+- **Draft bills:** write down hours, no-charge lines, reword narratives, hold lines back, discounts, preview, discard.
+  The time as recorded is never changed
+- **Client billing rules:** limits, rate cap, block billing, vague wording, required codes, banned words, excluded
+  expenses. Warn, or stop the bill until someone gives a reason. Runs without AI
+
+### Changed
+- New name, logo and default colors. A firm's own branding is untouched
+
 ## 0.3.6 — 2026-12-23
 
 Security release. **Update as soon as possible**; every earlier version is affected.

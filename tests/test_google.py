@@ -17,7 +17,7 @@ from app.main import app
 from app import db, google_oauth as G, imap_sync, crypto
 
 CID = "1234-abc.apps.googleusercontent.com"
-calls = []          # every request PointOne makes to "Google"
+calls = []          # every request Briefhour makes to "Google"
 script = {}         # what the fake token endpoint answers next
 
 
@@ -44,7 +44,7 @@ G._post = fake_post
 
 
 def client():
-    return TestClient(app, base_url="http://pointone.test")
+    return TestClient(app, base_url="http://briefhour.test")
 
 
 def login(c, email, pw):
@@ -103,14 +103,14 @@ with client() as jane:
     # 3. only the same signed-in user can finish it
     anon = client()
     out = back(anon, state=q["state"], code="c1")
-    assert "Sign in to PointOne" in out["google_error"]
+    assert "Sign in to Briefhour" in out["google_error"]
     with client() as bob:
         r = jane.post("/api/users", json={"email": "bob@smithlaw.com", "name": "Bob Lee", "role": "attorney"}).json()
         login(bob, "bob@smithlaw.com", r["temporary_password"])
         bob.post("/api/me/password", json={"current": r["temporary_password"], "new": "harbor violet anchor 7"})
         script["code"] = good_tokens()
         out = back(bob, state=q["state"], code="c1")
-        assert "different PointOne user" in out["google_error"], out
+        assert "different Briefhour user" in out["google_error"], out
         assert not any(u == G.TOKEN_URL for u, _ in calls), "no token exchange for the wrong user"
         assert mailbox()["google_refresh_token"] is None
         # billing has no mailbox permission at all
@@ -120,7 +120,7 @@ with client() as jane:
         bill.post("/api/me/password", json={"current": r["temporary_password"], "new": "granite willow comet 9"})
         assert bill.post("/api/oauth/google/start").status_code == 403
     script.clear()
-    print("3 callback refused when signed out, for another PointOne user (state is burned), and for roles without a mailbox ✓")
+    print("3 callback refused when signed out, for another Briefhour user (state is burned), and for roles without a mailbox ✓")
 
     # 4. cancel, expired, replayed, unknown state
     q = start(jane)
@@ -218,7 +218,7 @@ with client() as jane:
     calls.clear()
     assert jane.post("/api/oauth/google/disconnect").status_code == 200
     assert mailbox()["google_refresh_token"] is None and calls == [(G.REVOKE_URL, {"token": "RT-secret-2"})]
-    print("11 disconnect removes the token and revokes PointOne's access at Google ✓")
+    print("11 disconnect removes the token and revokes Briefhour's access at Google ✓")
 
     # 12. a Google sign-in is never offered to the wrong method; Microsoft and password still work
     assert jane.put("/api/me/mailbox", json={**GMAIL, "auth": "xoauth2_ms", "host": ""}).status_code == 200

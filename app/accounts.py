@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS mailboxes (
 # ---------------------------------------------------------------- passwords
 
 COMMON = {"password", "password1", "password123", "123456789012", "qwertyuiopas", "changeme1234", "letmein12345",
-          "welcome12345", "iloveyou1234", "administrator", "passwordpassword", "change-me", "pointone"}
+          "welcome12345", "iloveyou1234", "administrator", "passwordpassword", "change-me", "briefhour", "pointone"}
 
 
 def check_policy(pw: str, email: str = "") -> str | None:
@@ -171,7 +171,7 @@ def totp_now(secret: str) -> str:  # used by tests
 
 def otpauth_uri(secret: str, email: str) -> str:
     from urllib.parse import quote
-    return f"otpauth://totp/PointOne:{quote(email)}?secret={secret}&issuer=PointOne&digits=6&period=30"
+    return f"otpauth://totp/Briefhour:{quote(email)}?secret={secret}&issuer=Briefhour&digits=6&period=30"
 
 
 def qr_svg(text: str) -> str | None:
@@ -325,7 +325,7 @@ def bootstrap() -> dict | None:
         return None
     e = os.environ.get
     pw = e("APP_PASSWORD", "")
-    email = (e("ADMIN_EMAIL") or e("IMAP_USER") or "admin@pointone.local").strip().lower()
+    email = (e("ADMIN_EMAIL") or e("IMAP_USER") or "admin@briefhour.local").strip().lower()
     hashed = hash_password(pw) if pw else None
     weak = bool(pw and check_policy(pw, email))  # existing deployments keep working, but must choose a better one
     uid = db.execute("INSERT INTO users(email,name,role,password_hash,must_change_password,password_changed_at,"

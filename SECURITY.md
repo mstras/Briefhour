@@ -13,9 +13,9 @@ The **Settings → Security & compliance** panel checks most of these automatica
 - [ ] Provide the encryption key with `DATA_KEY_FILE` (a Docker secret), not from inside the data folder.
 - [ ] Encrypt the host disk or volume.
 - [ ] Schedule **encrypted backups**, keep one off-site, and test a restore.
-- [ ] Optionally add your proxy's SSO or VPN in front of PointOne as a second layer.
+- [ ] Optionally add your proxy's SSO or VPN in front of Briefhour as a second layer.
 - [ ] Use Microsoft 365 or Google sign-in (OAuth), or a mail app password — never a primary account password.
-- [ ] With Google sign-in, set PointOne's public HTTPS address (Settings → Mail setup) and keep the OAuth client's audience Internal.
+- [ ] With Google sign-in, set Briefhour's public HTTPS address (Settings → Mail setup) and keep the OAuth client's audience Internal.
 - [ ] Give API tokens the smallest scope that works and an expiry date, and revoke unused ones.
 - [ ] Keep the image current (`docker compose pull` / rebuild) for security fixes.
 - [ ] If AI is on, use only internal models or paid no-training APIs (see README).

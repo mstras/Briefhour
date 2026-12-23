@@ -1,7 +1,7 @@
 """Records retention, legal holds and client erasure.
 
 Defaults follow the strictest common US rule for billing records (7 years — e.g. New York, Colorado and New Jersey;
-the ABA model rule says 5) and data-minimisation for everything else: PointOne keeps only what billing needs.
+the ABA model rule says 5) and data-minimisation for everything else: Briefhour keeps only what billing needs.
 Every value is configurable because the right period depends on your jurisdiction and practice area.
 
 Nothing under legal hold is ever purged or erased. Billing records past their retention period are never destroyed
@@ -131,7 +131,11 @@ def billing_eligible(p: dict | None = None) -> dict:
                        (cut, cut), one=True)["n"]
     hi = _HOLD.format(a="i")
     invoices = db.query(f"SELECT COUNT(*) n FROM invoices i WHERE i.issued_date < ? AND {hi}", (cut,), one=True)["n"]
-    return {"cutoff": cut, "time_entries": entries, "invoices": invoices}
+    hx = _HOLD.format(a="x")
+    expenses = db.query(f"SELECT COUNT(*) n FROM expenses x WHERE x.expense_date < ? AND {hx} AND "
+                        f"(x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?))",
+                        (cut, cut), one=True)["n"]
+    return {"cutoff": cut, "time_entries": entries, "invoices": invoices, "expenses": expenses}
 
 
 def destroy_expired_billing(confirm: str, actor: str | None = None) -> dict:
@@ -147,8 +151,12 @@ def destroy_expired_billing(confirm: str, actor: str | None = None) -> dict:
         conn.execute(f"DELETE FROM time_entries WHERE id IN (SELECT t.id FROM time_entries t WHERE t.work_date < ? AND {h} "
                      f"AND (t.invoice_id IS NULL OR t.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?)))",
                      (cut, cut))
+        hx = _HOLD.format(a="x")
+        conn.execute(f"DELETE FROM expenses WHERE id IN (SELECT x.id FROM expenses x WHERE x.expense_date < ? AND {hx} "
+                     f"AND (x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?)))", (cut, cut))
         conn.execute(f"DELETE FROM invoices WHERE id IN (SELECT i.id FROM invoices i WHERE i.issued_date < ? AND {hi} "
-                     f"AND NOT EXISTS (SELECT 1 FROM time_entries t WHERE t.invoice_id=i.id))", (cut,))
+                     f"AND NOT EXISTS (SELECT 1 FROM time_entries t WHERE t.invoice_id=i.id) "
+                     f"AND NOT EXISTS (SELECT 1 FROM expenses x WHERE x.invoice_id=i.id))", (cut,))
         conn.commit()
     finally:
         conn.close()
@@ -187,10 +195,12 @@ def erase_client(cid: int, dry_run: bool = True, actor: str | None = None) -> di
         "email_rules_deleted": db.query("SELECT COUNT(*) n FROM match_rules WHERE client_id=?", (cid,), one=True)["n"],
         "kept_billing_entries": db.query("SELECT COUNT(*) n FROM time_entries WHERE client_id=?", (cid,), one=True)["n"],
         "kept_invoices": db.query("SELECT COUNT(*) n FROM invoices WHERE client_id=?", (cid,), one=True)["n"],
+        "kept_expenses": db.query("SELECT COUNT(*) n FROM expenses WHERE client_id=?", (cid,), one=True)["n"],
         "kept_until": None,
     }
     last = db.query("SELECT MAX(d) d FROM (SELECT MAX(work_date) d FROM time_entries WHERE client_id=? "
-                    "UNION SELECT MAX(issued_date) FROM invoices WHERE client_id=?)", (cid, cid), one=True)["d"]
+                    "UNION SELECT MAX(issued_date) FROM invoices WHERE client_id=? "
+                    "UNION SELECT MAX(expense_date) FROM expenses WHERE client_id=?)", (cid, cid, cid), one=True)["d"]
     if last:
         y = policy()["billing_years"]
         ld = dt.date.fromisoformat(last)
@@ -207,8 +217,9 @@ def erase_client(cid: int, dry_run: bool = True, actor: str | None = None) -> di
                      "WHERE email_id IS NOT NULL)", (cid,))
         conn.execute("UPDATE time_entries SET dictation_raw=NULL WHERE client_id=?", (cid,))
         conn.execute("DELETE FROM match_rules WHERE client_id=?", (cid,))
+        conn.execute("DELETE FROM timers WHERE client_id=?", (cid,))
         conn.execute("UPDATE folders SET client_id=NULL, matter_id=NULL, map_source=NULL WHERE client_id=?", (cid,))
-        if not plan["kept_billing_entries"] and not plan["kept_invoices"]:
+        if not plan["kept_billing_entries"] and not plan["kept_invoices"] and not plan["kept_expenses"]:
             conn.execute("DELETE FROM matters WHERE client_id=?", (cid,))
             conn.execute("DELETE FROM clients WHERE id=?", (cid,))
             plan["client_record_deleted"] = True

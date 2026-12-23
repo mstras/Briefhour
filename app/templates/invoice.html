@@ -59,11 +59,22 @@
     <td>{{ ln.narrative }}</td>
     <td class="num">{{ ln.tenths | hours }}</td>
     <td class="num">{{ ln.rate_cents | money }}</td>
-    <td class="num">{{ ln.amount_cents | money }}</td>
+    <td class="num">{% if ln.no_charge %}No charge{% else %}{{ ln.amount_cents | money }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
 {% endfor %}
+
+{% if expenses %}
+<h2>Expenses</h2>
+<table class="lines">
+  <tr><th style="width:12%">Date</th><th>Description</th><th class="num" style="width:9%">Qty</th><th class="num" style="width:11%">Unit</th><th class="num" style="width:13%">Amount</th></tr>
+  {% for x in expenses %}
+  <tr><td>{{ x.expense_date }}</td><td>{{ x.description }} <span class="muted">({{ x.code_label }}{% if x.matter_name and groups | length > 1 %}, {{ x.matter_name }}{% endif %})</span></td>
+      <td class="num">{{ x.qty }}</td><td class="num">{{ x.unit_cents | money }}</td><td class="num">{{ x.amount_cents | money }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
 
 {% if multi_tk %}
 <h2>Timekeeper summary</h2>
@@ -78,6 +89,9 @@
 
 <table class="totals">
   <tr><td>Total hours</td><td class="num">{{ total_tenths | hours }}</td></tr>
+  {% if expenses or inv.discount_cents %}<tr><td>Fees</td><td class="num">{{ fees_cents | money }}</td></tr>{% endif %}
+  {% if expenses %}<tr><td>Expenses</td><td class="num">{{ expenses_cents | money }}</td></tr>{% endif %}
+  {% if inv.discount_cents %}<tr><td>{{ inv.discount_note or "Courtesy discount" }}</td><td class="num">−{{ inv.discount_cents | money }}</td></tr>{% endif %}
   <tr class="grand"><td>Amount due</td><td class="num">{{ inv.total_cents | money }}</td></tr>
 </table>
 

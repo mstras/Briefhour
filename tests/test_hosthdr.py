@@ -32,17 +32,18 @@ with TestClient(app):
     print("1 forged Host headers never bypass sign-in ✓")
     c = db.execute("INSERT INTO clients(name) VALUES('A')")
     db.execute("INSERT INTO time_entries(client_id,work_date,tenths,rate_cents,narrative) VALUES(?,?,?,?,?)", (c, "2026-12-10", 5, 30000, "x"))
-    orig, seen = billing._next_number, []
+    import threading
+    won, barrier = [], threading.Barrier(8)
 
-    def racing():
-        if not seen:
-            seen.append(1); billing.create_invoice(c, None, "2026-12-01", "2026-12-31")
-        return orig()
-    billing._next_number = racing
-    try:
-        billing.create_invoice(c, None, "2026-12-01", "2026-12-31"); raise AssertionError("billed twice")
-    except ValueError:
-        pass
+    def go():
+        barrier.wait()
+        try:
+            won.append(billing.create_draft(c, None, "2026-12-01", "2026-12-31"))
+        except ValueError:
+            pass
+    ts = [threading.Thread(target=go) for _ in range(8)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert len(won) == 1, won
     assert db.query("SELECT COUNT(*) n FROM invoices", one=True)["n"] == 1
     print("2 the same time can't be billed on two invoices ✓")
 print("ALL OK")

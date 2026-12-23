@@ -1,6 +1,6 @@
-"""PointOne REST API v1 — for moving time, clients, matters and invoices to other systems.
+"""Briefhour REST API v1 — for moving time, clients, matters and invoices to other systems.
 
-Auth:      Authorization: Bearer p1_…   (create tokens in Settings → API tokens)
+Auth:      Authorization: Bearer bh_…   (create tokens in Settings → API tokens)
 Scopes:    read (GET), write (POST/PATCH/DELETE), emails (email metadata/bodies)
 Sync:      every list supports ?updated_since=<ISO time> and cursor paging; /changes returns everything changed
            since a point in time, including deletions, plus the next `since` to store.
@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import billing, db, export, services
 
-api = FastAPI(title="PointOne API", version="1", docs_url="/docs", redoc_url=None, openapi_url="/openapi.json",
+api = FastAPI(title="Briefhour API", version="1", docs_url="/docs", redoc_url=None, openapi_url="/openapi.json",
               description=__doc__)
 SCOPES = {"read", "write", "emails"}
 
@@ -36,7 +36,7 @@ def create_token(name: str, scopes: list[str], expires_days: int | None = 365, u
         raise ValueError(f"scopes must be a non-empty subset of {sorted(SCOPES)}")
     if expires_days is not None and not 1 <= expires_days <= 3650:
         raise ValueError("expires_days must be between 1 and 3650 (or null for no expiry)")
-    tok = "p1_" + secrets.token_urlsafe(32)
+    tok = "bh_" + secrets.token_urlsafe(32)
     exp = ((dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=expires_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
            if expires_days else None)
     tid = db.execute("INSERT INTO api_tokens(name,prefix,token_hash,scopes,expires_at,user_id) VALUES(?,?,?,?,?,?)",
@@ -54,7 +54,7 @@ class Caller:
             raise HTTPException(403, f"token lacks the '{scope}' scope")
 
 
-def caller(authorization: str = Header(None, description="Bearer p1_…")) -> Caller:
+def caller(authorization: str = Header(None, description="Bearer bh_…")) -> Caller:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "missing bearer token")
     row = db.query("SELECT t.* FROM api_tokens t LEFT JOIN users u ON u.id=t.user_id WHERE token_hash=? AND revoked_at IS NULL "
@@ -173,10 +173,10 @@ def _idem_put(key: str | None, c: Caller, status: int, body) -> JSONResponse:
 
 @api.get("/", summary="API info and who you are")
 def meta(c: Caller = Depends(caller)):
-    return {"api": "pointone", "version": 1, "app_version": export.VERSION, "token": {"name": c.name, "scopes": sorted(c.scopes)},
+    return {"api": "briefhour", "version": 1, "app_version": export.VERSION, "token": {"name": c.name, "scopes": sorted(c.scopes)},
             "server_time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "currency": services.currency(),
-            "resources": ["/clients", "/matters", "/timekeepers", "/time-entries", "/invoices", "/emails", "/changes",
+            "resources": ["/clients", "/matters", "/timekeepers", "/time-entries", "/expenses", "/invoices", "/emails", "/changes",
                           "/deleted", "/export"]}
 
 
@@ -291,7 +291,7 @@ def list_entries(client_id: int | None = None, matter_id: int | None = None, use
     if end:
         w.append("t.work_date<=?"); a.append(end)
     if billed is not None:
-        w.append("t.invoice_id IS NOT NULL" if billed else "t.invoice_id IS NULL")
+        w.append("i.status='issued'" if billed else "(i.id IS NULL OR i.status='draft')")
     return page(services.ENTRY_SQL, "t", w, a, services.entry_out, limit, cursor, updated_since)
 
 
@@ -318,6 +318,58 @@ def delete_entry(tid: int, c: Caller = Depends(writer)):
     return Response(status_code=204)
 
 
+# ---------------------------------------------------------------- expenses
+
+class ExpenseIn(BaseModel):
+    user_id: int | None = Field(None, description="Who paid or recorded it; defaults to the token's owner")
+    client_id: int | None = None
+    client_uid: str | None = None
+    matter_id: int | None = None
+    matter_uid: str | None = None
+    expense_date: str | None = Field(None, description="YYYY-MM-DD; defaults to today")
+    code: str | None = Field(None, description="UTBMS expense code, E101 to E124 (E112 = court fees)")
+    description: str | None = None
+    quantity: float | None = None
+    unit: float | None = Field(None, description="Price per unit. Or send amount for a single item.")
+    unit_cents: int | None = None
+    amount: float | None = None
+
+
+@api.get("/expenses", summary="List expenses")
+def list_expenses(client_id: int | None = None, matter_id: int | None = None, start: str | None = None, end: str | None = None,
+                  billed: bool | None = None, updated_since: str | None = None, cursor: str | None = None, limit: int = Limit,
+                  c: Caller = Depends(reader)):
+    w, a = [], []
+    for col, v in (("x.client_id=?", client_id), ("x.matter_id=?", matter_id), ("x.expense_date>=?", start), ("x.expense_date<=?", end)):
+        if v:
+            w.append(col); a.append(v)
+    if billed is not None:
+        w.append("i.status='issued'" if billed else "(i.id IS NULL OR i.status='draft')")
+    return page(services.EXPENSE_SQL, "x", w, a, services.expense_out, limit, cursor, updated_since)
+
+
+@api.get("/expenses/{xid}")
+def get_expense(xid: int, c: Caller = Depends(reader)):
+    return services.get_expense(xid)
+
+
+@api.post("/expenses", status_code=201)
+def post_expense(body: ExpenseIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    d = {**body.model_dump(exclude_none=True), "_default_user_id": c.user_id}
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201, services.create_expense(d))
+
+
+@api.patch("/expenses/{xid}", summary="Update an unbilled expense")
+def patch_expense(xid: int, body: ExpenseIn, c: Caller = Depends(writer)):
+    return services.update_expense(xid, body.model_dump(exclude_unset=True))
+
+
+@api.delete("/expenses/{xid}", status_code=204, summary="Delete an unbilled expense")
+def delete_expense(xid: int, c: Caller = Depends(writer)):
+    services.delete_expense(xid)
+    return Response(status_code=204)
+
+
 # ---------------------------------------------------------------- invoices
 
 class InvoiceIn(BaseModel):
@@ -325,12 +377,19 @@ class InvoiceIn(BaseModel):
     matter_id: int | None = None
     start: str
     end: str
+    override: str | None = Field(None, description="Reason for billing despite the client's blocking billing rules")
 
 
-@api.get("/invoices", summary="List invoices")
+def _not_draft(inv: dict) -> dict:
+    if inv["status"] == "draft":
+        raise services.NotFound(f"invoice {inv['id']}")
+    return inv
+
+
+@api.get("/invoices", summary="List invoices (issued and void; drafts are internal to the app)")
 def list_invoices(client_id: int | None = None, updated_since: str | None = None, cursor: str | None = None,
                   limit: int = Limit, c: Caller = Depends(reader)):
-    w, a = ([], [])
+    w, a = (["i.status!='draft'"], [])
     if client_id:
         w.append("i.client_id=?"); a.append(client_id)
     return page(services.INVOICE_SQL, "i", w, a, services.invoice_out, limit, cursor, updated_since)
@@ -338,25 +397,25 @@ def list_invoices(client_id: int | None = None, updated_since: str | None = None
 
 @api.get("/invoices/{iid}", summary="Invoice with its lines")
 def get_invoice(iid: int, c: Caller = Depends(reader)):
-    return services.get_invoice(iid, lines=True)
+    return _not_draft(services.get_invoice(iid, lines=True))
 
 
 @api.get("/invoices/{iid}/ledes", response_class=PlainTextResponse, summary="LEDES 1998B")
 def get_invoice_ledes(iid: int, c: Caller = Depends(reader)):
-    services.get_invoice(iid, lines=False)
+    _not_draft(services.get_invoice(iid, lines=False))
     return PlainTextResponse(billing.stored_ledes(iid))
 
 
 @api.get("/invoices/{iid}/html", response_class=HTMLResponse, summary="Printable invoice")
 def get_invoice_html(iid: int, c: Caller = Depends(reader)):
-    services.get_invoice(iid, lines=False)
+    _not_draft(services.get_invoice(iid, lines=False))
     return HTMLResponse(billing.stored_html(iid))
 
 
-@api.post("/invoices", status_code=201, summary="Invoice a client's unbilled time for a period")
+@api.post("/invoices", status_code=201, summary="Bill a client's unbilled time and expenses for a period (issued at once)")
 def post_invoice(body: InvoiceIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
     return _idem_get(idempotency_key, c) or _idem_put(
-        idempotency_key, c, 201, services.create_invoice(body.client_id, body.matter_id, body.start, body.end))
+        idempotency_key, c, 201, services.create_invoice(body.client_id, body.matter_id, body.start, body.end, body.override))
 
 
 @api.delete("/invoices/{iid}", status_code=204,
@@ -420,8 +479,9 @@ def changes(since: str | None = Query(None, description="ISO 8601; omit for a fu
     for key, sql, alias, shape in (("clients", "SELECT c.* FROM clients c", "c", services.client_out),
                                    ("matters", services.MATTER_SQL, "m", services.matter_out),
                                    ("time_entries", services.ENTRY_SQL, "t", services.entry_out),
-                                   ("invoices", services.INVOICE_SQL, "i", services.invoice_out)):
-        rows = db.query(f"{sql} WHERE {alias}.updated_at > ? AND {alias}.updated_at <= ? ORDER BY {alias}.updated_at, "
+                                   ("expenses", services.EXPENSE_SQL, "x", services.expense_out),
+                                   ("invoices", services.INVOICE_SQL + " WHERE i.status!='draft'", "i", services.invoice_out)):
+        rows = db.query(f"{sql} {'AND' if ' WHERE ' in sql[-30:] else 'WHERE'} {alias}.updated_at > ? AND {alias}.updated_at <= ? ORDER BY {alias}.updated_at, "
                         f"{alias}.id LIMIT ?", (s, mark, limit + 1))
         truncated |= len(rows) > limit
         out[key] = [shape(r) for r in rows[:limit]]
@@ -455,26 +515,26 @@ def render_export(fmt: str, entity: str, preset: str | None, f: dict) -> Respons
     stamp = dt.date.today().isoformat()
     if fmt == "json":
         return Response(export.to_json(f), media_type="application/json",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-{stamp}.json"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-{stamp}.json"'})
     if fmt == "csv":
         if entity not in export.ENTITIES:
             raise HTTPException(400, f"entity must be one of {export.ENTITIES}")
         return Response(export.to_csv(export.dataset(entity, f)), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-{entity}-{stamp}.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-{entity}-{stamp}.csv"'})
     if fmt == "xlsx":
         return Response(export.to_xlsx(f), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-{stamp}.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-{stamp}.xlsx"'})
     if fmt == "zip":
         return Response(export.to_zip(f), media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-export-{stamp}.zip"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-export-{stamp}.zip"'})
     if fmt == "ledes":
         return Response(export.ledes_bundle(f), media_type="text/plain",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-ledes-{stamp}.txt"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-ledes-{stamp}.txt"'})
     if fmt == "preset":
         try:
             body, _name = export.preset_csv(preset or "", f)
         except KeyError:
             raise HTTPException(404, f"unknown preset '{preset}'")
         return Response(body, media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="pointone-{preset}-{stamp}.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="briefhour-{preset}-{stamp}.csv"'})
     raise HTTPException(400, "unknown format")

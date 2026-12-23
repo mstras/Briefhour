@@ -2,7 +2,6 @@ import datetime as dt
 import json
 import hmac
 import logging
-import math
 import os
 import secrets
 import tempfile
@@ -18,7 +17,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks
+from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, bill_rules, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks, worklog
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -31,7 +30,7 @@ async def lifespan(app):
     first_start = not db.query("SELECT 1 FROM users LIMIT 1", one=True)
     if first_start and not os.environ.get("APP_PASSWORD") and not DEV_NO_AUTH:
         raise RuntimeError("APP_PASSWORD is required on first start to create the administrator account "
-                           "(with ADMIN_EMAIL). PointOne holds privileged client email. "
+                           "(with ADMIN_EMAIL). Briefhour holds privileged client email. "
                            "Set ALLOW_NO_PASSWORD=1 only for local testing.")
     accounts.bootstrap()
     crypto.key_bytes()
@@ -46,7 +45,7 @@ async def lifespan(app):
 
 
 # The UI's internal API is not a public contract; integrations use /api/v1 (token auth, documented, versioned).
-app = FastAPI(title="PointOne", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Briefhour", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # Authorization: first matching rule wins; anything not listed requires "admin" (deny by default).
@@ -59,6 +58,10 @@ ROUTE_RULES = [
     (r"^/api/entries\.csv$", "GET", "export"),
     (r"^/api/entries(/|$)", "GET", "time.own|time.view_all"),
     (r"^/api/entries(/|$)", None, "time.own|time.edit_all"),
+    (r"^/api/missed(/|$)", None, "inbox"),
+    (r"^/api/timers(/|$)", None, "time.own"),
+    (r"^/api/expenses(/|$)", "GET", "time.own|time.view_all"),
+    (r"^/api/expenses(/|$)", None, "time.own|time.edit_all"),
     (r"^/api/ai/review$", None, "time.own|time.view_all"),
     (r"^/api/clients$", "GET", "clients.view"),
     (r"^/api/(clients|matters|rules)(/|$)", None, "clients.manage"),
@@ -135,7 +138,7 @@ async def guard(request: Request, call_next):
             resp = await call_next(request)
         elif p == "/api/oauth/google/callback":
             # a browser landing back from Google gets the app with a message, not a bare JSON error
-            msg = ("Sign in to PointOne, then start Google sign-in again." if resp.status_code == 401
+            msg = ("Sign in to Briefhour, then start Google sign-in again." if resp.status_code == 401
                    else "Google sign-in couldn't be finished for this account.")
             resp = RedirectResponse("/?" + urllib.parse.urlencode({"google_error": msg}), status_code=303)
     security.apply_headers(p, resp.headers)
@@ -691,7 +694,7 @@ def google_start(request: Request):
 @app.get("/api/oauth/google/callback")
 def google_callback(state: str = "", code: str = "", error: str = ""):
     """Google sends the browser back here. The session cookie (SameSite=Lax) rides along on this top-level
-    navigation, so the sign-in is only accepted for the same PointOne user who started it."""
+    navigation, so the sign-in is only accepted for the same Briefhour user who started it."""
     if error:
         msg = "Google sign-in was cancelled." if error == "access_denied" else f"Google sign-in failed ({error[:60]})."
         audit.log("mailbox.google_signin_failed", error=error[:60])
@@ -801,12 +804,15 @@ def list_clients():
     unbilled = {r["client_id"]: r for r in db.query(
         "SELECT client_id, SUM(tenths) tenths, SUM(tenths*rate_cents/10.0) cents FROM time_entries "
         "WHERE invoice_id IS NULL GROUP BY client_id")}
+    exp = {r["client_id"]: r["n"] for r in db.query("SELECT client_id, SUM(amount_cents) n FROM expenses WHERE invoice_id IS NULL GROUP BY client_id")}
     for c in clients:
         c["matters"] = [m for m in matters if m["client_id"] == c["id"]]
         c["rules"] = [r for r in rules if r["client_id"] == c["id"]]
         u = unbilled.get(c["id"], {})
         c["unbilled_tenths"] = u.get("tenths") or 0
         c["unbilled_cents"] = round(u.get("cents") or 0)
+        c["unbilled_expense_cents"] = exp.get(c["id"], 0)
+        c["billing_rules"] = {**bill_rules.DEFAULTS, **json.loads(c["billing_rules"])} if c.get("billing_rules") else None
     return clients
 
 
@@ -832,6 +838,11 @@ def create_client(c: ClientIn):
 def update_client(cid: int, c: ClientIn):
     _svc(services.update_client, cid, {**c.model_dump(), "rate_cents": _cents(c.rate)})
     return {"ok": True}
+
+
+@app.put("/api/clients/{cid}/billing-rules")
+def put_billing_rules(cid: int, body: dict):
+    return _svc(services.set_billing_rules, cid, body)
 
 
 class MatterIn(BaseModel):
@@ -907,12 +918,6 @@ def list_emails(status: str = "new", client_id: int | None = None, folder: str =
     return rows
 
 
-def suggest_tenths(word_count: int, direction: str) -> int:
-    # ~200 wpm to read; writing is slower (~40 wpm composing). 0.1 minimum.
-    minutes = word_count / (40 if direction == "out" else 200)
-    return max(1, min(30, math.ceil(minutes / 6)))
-
-
 @app.get("/api/emails/{eid}")
 def get_email(eid: int):
     e = db.query(f"SELECT {EMAIL_COLS}, e.cc_addrs, e.body_text FROM emails e "
@@ -922,7 +927,7 @@ def get_email(eid: int):
         raise HTTPException(404)
     crypto.dec_row(e, "body_text", "snippet")
     audit.log("email.viewed", "email", eid)
-    e["suggested_tenths"] = suggest_tenths(e["word_count"], e["direction"])
+    e["suggested_tenths"] = worklog.suggest_tenths(e["word_count"], e["direction"])
     e["counterparties"] = matching.counterparties(e["direction"], e["from_addr"] or "", e["to_addrs"] or "", e["cc_addrs"] or "")
     e["thread"] = db.query("SELECT id, subject, sent_at, from_addr, direction, status FROM emails "
                            "WHERE user_id=? AND thread_key=? AND thread_key!='' AND id!=? ORDER BY sent_at",
@@ -1054,7 +1059,7 @@ class EntryIn(BaseModel):
     rate: float | None = None  # override
 
 
-ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, i.number invoice_number, "
+ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, i.number invoice_number, i.status invoice_status, "
              "CASE WHEN e.user_id=? THEN e.subject END email_subject, u.name user_name, u.timekeeper_id tk_id "
              "FROM time_entries t JOIN clients c ON c.id=t.client_id LEFT JOIN matters m ON m.id=t.matter_id "
              "LEFT JOIN invoices i ON i.id=t.invoice_id LEFT JOIN emails e ON e.id=t.email_id "
@@ -1082,9 +1087,12 @@ def _entries(unbilled: bool, client_id: int | None, start: str | None, end: str 
 @app.get("/api/entries")
 def list_entries(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None,
                  user_id: int | None = None):
-    rows = _entries(unbilled, client_id, start, end, user_id)
+    rows, rules = _entries(unbilled, client_id, start, end, user_id), {}
     for r in rows:
         r["amount_cents"] = db.amount_cents(r["tenths"], r["rate_cents"])
+        if not r["invoice_id"]:
+            cr = rules.setdefault(r["client_id"], bill_rules.get(r["client_id"]))
+            r["issues"] = [] if bill_rules.is_default(cr) else bill_rules.check_entry(r, cr)
     return rows
 
 
@@ -1104,7 +1112,23 @@ def _entry_dict(e: EntryIn) -> dict:
 
 @app.post("/api/entries")
 def create_entry(e: EntryIn):
-    return {"id": _svc(services.create_entry, _entry_dict(e))["id"]}
+    r = _svc(services.create_entry, _entry_dict(e))
+    return {"id": r["id"], "issues": r["issues"]}
+
+
+@app.post("/api/entries/check")
+def check_entry(d: dict):
+    """Client-rule problems for time that isn't saved yet, so they show while typing."""
+    try:
+        cid, tenths = int(d["client_id"]), int(d.get("tenths") or 0)
+        mid = int(d["matter_id"]) if d.get("matter_id") else None
+        day = services._date(d.get("work_date"))
+    except (KeyError, TypeError, ValueError, services.Invalid):
+        return {"issues": []}
+    me = accounts.me()["id"]
+    return {"issues": bill_rules.check_entry({
+        "client_id": cid, "tenths": tenths, "rate_cents": billing.resolve_rate(cid, mid, me), "narrative": str(d.get("narrative") or ""),
+        "task_code": d.get("task_code"), "activity_code": d.get("activity_code"), "work_date": day, "user_id": me})}
 
 
 @app.put("/api/entries/{tid}")
@@ -1112,13 +1136,143 @@ def update_entry(tid: int, e: EntryIn):
     d = _entry_dict(e)
     d.pop("email_id", None)
     d.pop("dictation_raw", None)
-    _svc(services.update_entry, tid, d)
-    return {"ok": True}
+    return {"ok": True, "issues": _svc(services.update_entry, tid, d)["issues"]}
 
 
 @app.delete("/api/entries/{tid}")
 def delete_entry(tid: int):
     _svc(services.delete_entry, tid)
+    return {"ok": True}
+
+
+# ---------- missed time ----------
+class MissedIn(BaseModel):
+    email_ids: list[int]
+    client_id: int
+    matter_id: int | None = None
+    work_date: str
+    tenths: int
+    narrative: str
+    task_code: str | None = None
+    activity_code: str | None = None
+
+
+@app.get("/api/missed")
+def missed(days: int = 7, tz: str | None = None):
+    return worklog.missed(days, tz)
+
+
+@app.post("/api/missed/log")
+def missed_log(body: MissedIn):
+    r = _svc(worklog.log_missed, body.model_dump())
+    return {"id": r["id"], "issues": r["issues"]}
+
+
+@app.post("/api/missed/dismiss")
+def missed_dismiss(body: dict):
+    ids = body.get("email_ids")
+    if not isinstance(ids, list) or not all(isinstance(x, int) for x in ids):
+        raise HTTPException(400, "email_ids must be a list of ids")
+    _svc(worklog.dismiss_missed, ids)
+    return {"ok": True}
+
+
+# ---------- timers ----------
+class TimerIn(BaseModel):
+    client_id: int | None = None
+    matter_id: int | None = None
+    note: str | None = None
+    work_date: str | None = None
+
+
+class TimerSave(BaseModel):
+    client_id: int
+    matter_id: int | None = None
+    work_date: str | None = None
+    tenths: int | None = None
+    narrative: str
+    task_code: str | None = None
+    activity_code: str | None = None
+
+
+@app.get("/api/timers")
+def list_timers():
+    return worklog.timers()
+
+
+@app.post("/api/timers")
+def new_timer(body: TimerIn):
+    return _svc(worklog.start_new, body.model_dump())
+
+
+@app.patch("/api/timers/{tid}")
+def edit_timer(tid: int, body: TimerIn):
+    return _svc(worklog.update, tid, body.model_dump(exclude_unset=True))
+
+
+@app.post("/api/timers/{tid}/start")
+def start_timer(tid: int):
+    return _svc(worklog.set_running, tid, True)
+
+
+@app.post("/api/timers/{tid}/pause")
+def pause_timer(tid: int):
+    return _svc(worklog.set_running, tid, False)
+
+
+@app.post("/api/timers/{tid}/save")
+def save_timer(tid: int, body: TimerSave):
+    r = _svc(worklog.save, tid, body.model_dump())
+    return {"id": r["id"], "issues": r["issues"]}
+
+
+@app.delete("/api/timers/{tid}")
+def delete_timer(tid: int):
+    _svc(worklog.discard, tid)
+    return {"ok": True}
+
+
+# ---------- expenses ----------
+class ExpenseIn(BaseModel):
+    user_id: int | None = None
+    client_id: int
+    matter_id: int | None = None
+    expense_date: str | None = None
+    code: str
+    description: str
+    quantity: float = 1
+    unit: float
+
+
+@app.get("/api/expenses")
+def list_expenses(unbilled: bool = False, client_id: int | None = None, start: str | None = None, end: str | None = None,
+                  user_id: int | None = None):
+    me = accounts.me()
+    if not accounts.can("time.view_all", me):
+        user_id = me["id"]
+    where, args = ["x.invoice_id IS NULL"] if unbilled else [], []
+    for col, v in (("x.client_id=?", client_id), ("x.user_id=?", user_id), ("x.expense_date>=?", start), ("x.expense_date<=?", end)):
+        if v:
+            where.append(col); args.append(v)
+    rows = db.query(services.EXPENSE_SQL + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY x.expense_date DESC, x.id DESC", args)
+    return {"codes": billing.EXPENSE_CODES, "expenses": [
+        {**services.expense_out(r), "issues": bill_rules.check_expense(r) if not r["invoice_id"] else []} for r in rows]}
+
+
+@app.post("/api/expenses")
+def create_expense(body: ExpenseIn):
+    r = _svc(services.create_expense, body.model_dump())
+    return {"id": r["id"], "issues": r["issues"]}
+
+
+@app.put("/api/expenses/{xid}")
+def update_expense(xid: int, body: ExpenseIn):
+    return {"ok": True, "issues": _svc(services.update_expense, xid, body.model_dump())["issues"]}
+
+
+@app.delete("/api/expenses/{xid}")
+def delete_expense(xid: int):
+    _svc(services.delete_expense, xid)
     return {"ok": True}
 
 
@@ -1130,20 +1284,61 @@ class InvoiceIn(BaseModel):
     end: str
 
 
+class DraftLine(BaseModel):
+    id: int
+    billed_hours: float | None = None
+    no_charge: bool | None = None
+    narrative: str | None = None
+
+
+class DraftEdit(BaseModel):
+    lines: list[DraftLine] = []
+    remove_entries: list[int] = []
+    remove_expenses: list[int] = []
+    discount: float | None = None
+    discount_note: str | None = None
+
+
+class IssueIn(BaseModel):
+    override: str | None = None
+
+
 @app.get("/api/invoices")
 def list_invoices():
-    return db.query("SELECT i.*, c.name client_name, m.name matter_name FROM invoices i JOIN clients c ON c.id=i.client_id "
-                    "LEFT JOIN matters m ON m.id=i.matter_id ORDER BY i.id DESC")
+    return db.query("SELECT i.id, i.number, i.client_id, i.matter_id, i.issued_date, i.period_start, i.period_end, i.total_cents, i.status, "
+                    "i.void_reason, c.name client_name, m.name matter_name FROM invoices i JOIN clients c ON c.id=i.client_id "
+                    "LEFT JOIN matters m ON m.id=i.matter_id ORDER BY i.status='draft' DESC, i.id DESC")
 
 
 @app.post("/api/invoices")
 def create_invoice(body: InvoiceIn):
-    return {"id": _svc(services.create_invoice, body.client_id, body.matter_id, body.start, body.end)["id"]}
+    """The screen always starts with a draft; nothing goes out until it's issued."""
+    return {"id": _svc(services.create_draft, body.client_id, body.matter_id, body.start, body.end)["id"]}
+
+
+@app.get("/api/invoices/{iid}")
+def get_draft(iid: int):
+    return _svc(services.get_draft, iid)
+
+
+@app.patch("/api/invoices/{iid}")
+def edit_draft(iid: int, body: DraftEdit):
+    return _svc(services.update_draft, iid, body.model_dump(exclude_unset=True))
+
+
+@app.post("/api/invoices/{iid}/issue")
+def issue_draft(iid: int, body: IssueIn):
+    r = _svc(services.issue_draft, iid, body.override)
+    return {"id": r["id"], "number": r["number"]}
 
 
 @app.delete("/api/invoices/{iid}")
 def void_invoice(iid: int, reason: str | None = None):
-    _svc(services.void_invoice, iid, reason)
+    inv = db.query("SELECT status FROM invoices WHERE id=?", (iid,), one=True)
+    if inv and inv["status"] == "draft":
+        _svc(services.discard_draft, iid)
+    else:
+        _svc(services.void_invoice, iid, reason)
     return {"ok": True}
 
 
@@ -1285,7 +1480,7 @@ def delete_webhook(wid: int):
 
 @app.post("/api/webhooks/{wid}/test")
 async def test_webhook(wid: int):
-    n = webhooks.emit("ping", {"message": "PointOne webhook test"}, only_webhook=wid)
+    n = webhooks.emit("ping", {"message": "Briefhour webhook test"}, only_webhook=wid)
     if not n:
         raise HTTPException(404, "webhook not found or inactive")
     await run_in_threadpool(webhooks.run_due)
@@ -1384,7 +1579,7 @@ def audit_csv():
     audit.log("audit.exported")
     rows = db.query("SELECT id, at, actor, ip, action, entity, entity_id, detail, prev_hash, hash FROM audit_log ORDER BY id")
     return Response(export.to_csv(rows), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="pointone-audit-log.csv"'})
+                    headers={"Content-Disposition": 'attachment; filename="briefhour-audit-log.csv"'})
 
 
 class BackupIn(BaseModel):
@@ -1400,7 +1595,7 @@ def backup(body: BackupIn):
     audit.log("backup.downloaded", size=len(blob))
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
     return Response(blob, media_type="application/octet-stream",
-                    headers={"Content-Disposition": f'attachment; filename="pointone-backup-{stamp}.p1bk"'})
+                    headers={"Content-Disposition": f'attachment; filename="briefhour-backup-{stamp}.bhbk"'})
 
 
 app.mount("/api/v1", api_v1.api)

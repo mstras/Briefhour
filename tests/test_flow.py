@@ -8,6 +8,15 @@ sys.path.insert(0, ROOT)
 from fastapi.testclient import TestClient
 from app.main import app
 from app import imap_sync
+
+
+def _bill(c, body):
+    """Draft, then issue, as the invoice screen does."""
+    r = c.post("/api/invoices", json=body)
+    if r.status_code == 200:
+        assert c.post(f"/api/invoices/{r.json()['id']}/issue", json={}).status_code == 200
+    return r
+
 _STORE = lambda e, uid=1: imap_sync.store(e, uid)
 
 RAW_IN = b"""From: Bob Client <bob@acme.com>
@@ -65,12 +74,12 @@ with TestClient(app) as c:
     print("entries:", [(e["tenths"], e["rate_cents"], e["amount_cents"]) for e in ents])
     assert c.post("/api/entries", json={"client_id": cid, "tenths": 0, "narrative": "x"}).status_code == 400
 
-    inv = c.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
-    assert c.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).status_code == 400
+    inv = _bill(c, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
+    assert _bill(c, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).status_code == 400
     assert c.delete(f"/api/entries/{ents[0]['id']}").status_code == 409
     html = c.get(f"/invoices/{inv}.html").text
     assert "Acme Corp" in html and "Warehouse lease" in html
-    open("/tmp/pointone-invoice.html", "w").write(html)
+    open("/tmp/briefhour-invoice.html", "w").write(html)
     led = c.get(f"/invoices/{inv}.ledes").text
     print(led)
     lines = led.strip().split("\r\n")

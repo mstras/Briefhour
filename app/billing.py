@@ -1,4 +1,7 @@
-"""Invoices: creation, printable HTML, LEDES 1998B and CSV export."""
+"""Invoices: draft → issued → (void), printable HTML, LEDES 1998B and CSV export.
+
+A draft claims unbilled time and expenses so nobody else can bill them. On a draft, time can be written down or marked
+"no charge"; the time as worked is never changed. Issuing gives the bill its number and freezes it."""
 import csv
 import datetime as dt
 import io
@@ -41,39 +44,82 @@ def resolve_rate(client_id: int, matter_id: int | None, user_id: int | None = No
     return int(round(float(os.environ.get("DEFAULT_RATE", "300")) * 100))
 
 
-def _next_number() -> str:
-    year = dt.date.today().year
-    row = db.query("SELECT number FROM invoices WHERE number LIKE ? ORDER BY number DESC LIMIT 1",
-                   (f"{year}-%",), one=True)
-    seq = int(row["number"].split("-")[1]) + 1 if row else 1
-    return f"{year}-{seq:04d}"
+EXPENSE_CODES = {
+    "E101": "Copying", "E102": "Outside printing", "E103": "Word processing", "E104": "Facsimile", "E105": "Telephone",
+    "E106": "Online research", "E107": "Delivery / messenger", "E108": "Postage", "E109": "Local travel", "E110": "Out-of-town travel",
+    "E111": "Meals", "E112": "Court fees", "E113": "Subpoena fees", "E114": "Witness fees", "E115": "Deposition transcripts",
+    "E116": "Trial transcripts", "E117": "Trial exhibits", "E118": "Litigation support vendors", "E119": "Experts",
+    "E120": "Private investigators", "E121": "Arbitrators / mediators", "E122": "Local counsel", "E123": "Other professionals",
+    "E124": "Other"}
 
 
-def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) -> int:
-    where = "client_id=? AND invoice_id IS NULL AND work_date BETWEEN ? AND ?"
-    args = [client_id, start, end]
-    if matter_id:
-        where += " AND matter_id=?"
-        args.append(matter_id)
-    entries = db.query(f"SELECT * FROM time_entries WHERE {where}", args)
-    if not entries:
-        raise ValueError("No unbilled time for that client and period.")
-    total = sum(db.amount_cents(e["tenths"], e["rate_cents"]) for e in entries)
+def fee_cents(e: dict) -> int:
+    """What a time entry is billed at: as worked unless written down on a draft."""
+    t = e["tenths"] if e.get("billed_tenths") is None else e["billed_tenths"]
+    return db.amount_cents(t, e["rate_cents"])
+
+
+def totals(conn_or_none, inv_id: int) -> dict:
+    q = (lambda s, a: [dict(r) for r in conn_or_none.execute(s, a)]) if conn_or_none else db.query
+    fees = sum(fee_cents(e) for e in q("SELECT tenths, billed_tenths, rate_cents FROM time_entries WHERE invoice_id=?", (inv_id,)))
+    exp = q("SELECT COALESCE(SUM(amount_cents),0) n FROM expenses WHERE invoice_id=?", (inv_id,))[0]["n"]
+    disc = q("SELECT discount_cents n FROM invoices WHERE id=?", (inv_id,))[0]["n"]
+    return {"fees_cents": fees, "expenses_cents": exp, "discount_cents": disc, "total_cents": fees + exp - disc}
+
+
+def create_draft(client_id: int, matter_id: int | None, start: str, end: str) -> int:
+    args = [client_id, start, end] + ([matter_id] if matter_id else [])
+    mw = " AND matter_id=?" if matter_id else ""
     conn = db.connect()
     try:
-        cur = conn.execute(
-            "INSERT INTO invoices(number,client_id,matter_id,issued_date,period_start,period_end,total_cents) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (_next_number(), client_id, matter_id, dt.date.today().isoformat(), start, end, total))
-        inv_id = cur.lastrowid
-        # Claim only time that is still unbilled: if another invoice took any of it meanwhile, cancel this one.
-        claimed = sum(conn.execute("UPDATE time_entries SET invoice_id=? WHERE id=? AND invoice_id IS NULL",
-                                   (inv_id, e["id"])).rowcount for e in entries)
-        if claimed != len(entries):
+        conn.execute("BEGIN IMMEDIATE")   # one bill at a time: what we read is still unbilled when we claim it
+        cur = conn.execute("INSERT INTO invoices(number,client_id,matter_id,issued_date,period_start,period_end,total_cents,status) "
+                           "VALUES('DRAFT-'||lower(hex(randomblob(8))),?,?,?,?,?,0,'draft')",
+                           (client_id, matter_id, dt.date.today().isoformat(), start, end))
+        inv = cur.lastrowid
+        n = conn.execute("UPDATE time_entries SET invoice_id=?, billed_tenths=NULL, billed_narrative=NULL WHERE client_id=? "
+                         f"AND invoice_id IS NULL AND work_date BETWEEN ? AND ?{mw}", [inv] + args).rowcount
+        n += conn.execute("UPDATE expenses SET invoice_id=? WHERE client_id=? AND invoice_id IS NULL "
+                          f"AND expense_date BETWEEN ? AND ?{mw}", [inv] + args).rowcount
+        if not n:
             conn.rollback()
-            raise ValueError("Some of this time was just billed on another invoice. Refresh and try again.")
+            raise ValueError("No unbilled time or expenses for that client and period.")
+        conn.execute("UPDATE invoices SET number='DRAFT-'||id, total_cents=? WHERE id=?", (totals(conn, inv)["total_cents"], inv))
         conn.commit()
-        return inv_id
+        return inv
+    finally:
+        conn.close()
+
+
+def number_draft(inv_id: int) -> bool:
+    """Give a draft its number and mark it issued. False if someone else already did."""
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        year = dt.date.today().year
+        last = conn.execute("SELECT MAX(CAST(substr(number,6) AS INTEGER)) FROM invoices WHERE number LIKE ?", (f"{year}-%",)).fetchone()[0]
+        n = conn.execute("UPDATE invoices SET status='issued', number=?, issued_date=?, total_cents=? WHERE id=? AND status='draft'",
+                         (f"{year}-{(last or 0) + 1:04d}", dt.date.today().isoformat(), totals(conn, inv_id)["total_cents"], inv_id)).rowcount
+        conn.commit()
+        return n == 1
+    finally:
+        conn.close()
+
+
+_RELEASE = "UPDATE time_entries SET invoice_id=NULL, billed_tenths=NULL, billed_narrative=NULL WHERE invoice_id=?"
+
+
+def discard_draft(inv_id: int) -> bool:
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM invoices WHERE id=? AND status='draft'", (inv_id,)).fetchone():
+            return False
+        conn.execute(_RELEASE, (inv_id,))
+        conn.execute("UPDATE expenses SET invoice_id=NULL WHERE invoice_id=?", (inv_id,))
+        conn.execute("DELETE FROM invoices WHERE id=?", (inv_id,))
+        conn.commit()
+        return True
     finally:
         conn.close()
 
@@ -81,7 +127,8 @@ def create_invoice(client_id: int, matter_id: int | None, start: str, end: str) 
 def void_invoice(inv_id: int, reason: str | None = None) -> None:
     conn = db.connect()
     try:
-        conn.execute("UPDATE time_entries SET invoice_id=NULL WHERE invoice_id=?", (inv_id,))
+        conn.execute(_RELEASE, (inv_id,))
+        conn.execute("UPDATE expenses SET invoice_id=NULL WHERE invoice_id=?", (inv_id,))
         conn.execute("UPDATE invoices SET status='void', voided_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), void_reason=? "
                      "WHERE id=?", (reason, inv_id))
         conn.commit()
@@ -93,11 +140,16 @@ _VOID_BANNER = ('<div style="position:fixed;top:40%;left:0;right:0;text-align:ce
                 'color:rgba(180,35,24,.18);transform:rotate(-20deg);pointer-events:none">VOID</div>')
 
 
+_DRAFT_BANNER = _VOID_BANNER.replace("180,35,24", "90,90,90").replace(">VOID<", ">DRAFT<")
+
+
 def stored_html(inv_id: int) -> str:
     """The bill exactly as issued (snapshot), watermarked if voided. Falls back to live rendering for old rows."""
     inv = db.query("SELECT status, html_snapshot FROM invoices WHERE id=?", (inv_id,), one=True)
     if not inv:
         raise KeyError(inv_id)
+    if inv["status"] == "draft":
+        return invoice_html(inv_id).replace("<body>", "<body>" + _DRAFT_BANNER, 1)
     html = inv["html_snapshot"] or invoice_html(inv_id)
     if inv["status"] == "void":
         html = html.replace("<body>", "<body>" + _VOID_BANNER, 1)
@@ -105,8 +157,8 @@ def stored_html(inv_id: int) -> str:
 
 
 def stored_ledes(inv_id: int) -> str:
-    inv = db.query("SELECT ledes_snapshot FROM invoices WHERE id=?", (inv_id,), one=True)
-    if not inv:
+    inv = db.query("SELECT status, ledes_snapshot FROM invoices WHERE id=?", (inv_id,), one=True)
+    if not inv or inv["status"] == "draft":
         raise KeyError(inv_id)
     return inv["ledes_snapshot"] or invoice_ledes(inv_id)
 
@@ -123,7 +175,12 @@ def invoice_data(inv_id: int) -> dict:
         "WHERE t.invoice_id=? ORDER BY t.work_date, t.id", (inv_id,))
     f = firm()
     for ln in lines:
-        ln["amount_cents"] = db.amount_cents(ln["tenths"], ln["rate_cents"])
+        # From here on "tenths" is what the client is billed; no-charge lines show the time worked at $0.
+        ln["no_charge"] = ln["billed_tenths"] == 0
+        ln["full_cents"] = db.amount_cents(ln["tenths"], ln["rate_cents"])
+        ln["amount_cents"] = fee_cents(ln)
+        ln["tenths"] = ln["billed_tenths"] or ln["tenths"]
+        ln["narrative"] = ln["billed_narrative"] or ln["narrative"]
         ln["tk_name"] = ln["tk_name"] or f["timekeeper_name"]
         ln["tk_id"] = ln["tk_id"] or f["timekeeper_id"]
         ln["tk_class"] = ln["tk_class"] or f["timekeeper_class"]
@@ -135,10 +192,17 @@ def invoice_data(inv_id: int) -> dict:
     for ln in lines:
         t = tks.setdefault(ln["tk_name"] or "—", {"name": ln["tk_name"], "initials": ln["tk_initials"], "class": ln["tk_class"],
                                                    "tenths": 0, "cents": 0, "rate_cents": ln["rate_cents"]})
-        t["tenths"] += ln["tenths"]
+        t["tenths"] += 0 if ln["no_charge"] else ln["tenths"]
         t["cents"] += ln["amount_cents"]
-    return {"inv": inv, "client": client, "lines": lines, "groups": groups, "firm": f,
-            "total_tenths": sum(l["tenths"] for l in lines), "timekeepers": list(tks.values()),
+    expenses = db.query("SELECT x.*, m.name matter_name, m.number matter_number, m.client_matter_id FROM expenses x "
+                        "LEFT JOIN matters m ON m.id=x.matter_id WHERE x.invoice_id=? ORDER BY x.expense_date, x.id", (inv_id,))
+    for x in expenses:
+        x["code_label"] = EXPENSE_CODES.get(x["code"], x["code"])
+        x["qty"] = f"{x['quantity']:.2f}".rstrip("0").rstrip(".")
+    t = totals(None, inv_id)
+    return {"inv": {**inv, "total_cents": t["total_cents"]}, "client": client, "lines": lines, "groups": groups, "firm": f,
+            "expenses": expenses, "fees_cents": t["fees_cents"], "expenses_cents": t["expenses_cents"],
+            "total_tenths": sum(0 if l["no_charge"] else l["tenths"] for l in lines), "timekeepers": list(tks.values()),
             "multi_tk": len(tks) > 1}
 
 
@@ -157,7 +221,7 @@ LEDES_FIELDS = [
 
 
 def _ledes_clean(s) -> str:
-    return str(s or "").replace("|", "/").replace("[]", "").replace("\n", " ").strip()
+    return str("" if s is None else s).replace("|", "/").replace("[]", "").replace("\n", " ").strip()
 
 
 def invoice_ledes(inv_id: int) -> str:
@@ -165,17 +229,28 @@ def invoice_ledes(inv_id: int) -> str:
     inv, client, f = d["inv"], d["client"], d["firm"]
     ymd = lambda s: s.replace("-", "")
     out = ["LEDES1998B[]", "|".join(LEDES_FIELDS) + "[]"]
-    for i, ln in enumerate(d["lines"], 1):
-        row = [
-            ymd(inv["issued_date"]), inv["number"], client["code"] or client["id"],
-            ln["matter_number"] or ln["matter_id"] or "", f"{inv['total_cents'] / 100:.2f}",
-            ymd(inv["period_start"]), ymd(inv["period_end"]), "Legal services", i,
-            "F", f"{ln['tenths'] / 10:.1f}", "0.00", f"{ln['amount_cents'] / 100:.2f}",
-            ymd(ln["work_date"]), ln["task_code"] or "", "", ln["activity_code"] or "",
-            ln["tk_id"], ln["narrative"], f["law_firm_id"], f"{ln['rate_cents'] / 100:.2f}",
-            ln["tk_name"], ln["tk_class"], ln["client_matter_id"] or "",
-        ]
+    n = 0
+
+    def add(matter, kind, units, adj, total, date, task="", expense="", activity="", tk=("", "", ""), text="", cost=0, cmid=""):
+        # LEDES 1998B: units x unit cost + adjustment = line total
+        nonlocal n
+        n += 1
+        row = [ymd(inv["issued_date"]), inv["number"], client["code"] or client["id"], matter, f"{inv['total_cents'] / 100:.2f}",
+               ymd(inv["period_start"]), ymd(inv["period_end"]), "Legal services", n, kind, units, f"{adj / 100:.2f}",
+               f"{total / 100:.2f}", ymd(date), task, expense, activity, tk[0], text, f["law_firm_id"], f"{cost / 100:.2f}",
+               tk[1], tk[2], cmid]
         out.append("|".join(_ledes_clean(v) for v in row) + "[]")
+    for ln in d["lines"]:
+        add(ln["matter_number"] or ln["matter_id"] or "", "F", f"{ln['tenths'] / 10:.1f}", -ln["full_cents"] if ln["no_charge"] else 0,
+            ln["amount_cents"], ln["work_date"], ln["task_code"], "", ln["activity_code"], (ln["tk_id"], ln["tk_name"], ln["tk_class"]),
+            ln["narrative"], ln["rate_cents"], ln["client_matter_id"])
+    for x in d["expenses"]:
+        add(x["matter_number"] or x["matter_id"] or "", "E", x["qty"], x["amount_cents"] - round(float(x["qty"]) * x["unit_cents"]),
+            x["amount_cents"], x["expense_date"], "", x["code"], "", ("", "", ""), x["description"], x["unit_cents"], x["client_matter_id"])
+    if inv["discount_cents"]:
+        first = (d["lines"] or d["expenses"])[0]
+        add(first["matter_number"] or first["matter_id"] or "", "IF", "1", -inv["discount_cents"], -inv["discount_cents"],
+            inv["issued_date"], text=inv["discount_note"] or "Courtesy discount", cmid=first["client_matter_id"])
     return "\r\n".join(out) + "\r\n"
 
 

@@ -16,6 +16,15 @@ from app.main import app
 from app import billing, config, db
 
 
+def _bill(c, body):
+    """Draft, then issue, as the invoice screen does."""
+    r = c.post("/api/invoices", json=body)
+    if r.status_code == 200:
+        assert c.post(f"/api/invoices/{r.json()['id']}/issue", json={}).status_code == 200
+    return r
+
+
+
 def png(w=4, h=2):
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
@@ -25,7 +34,7 @@ def png(w=4, h=2):
 
 
 def client():
-    return TestClient(app, base_url="http://pointone.test")
+    return TestClient(app, base_url="http://briefhour.test")
 
 
 def login(c, email, pw):
@@ -38,9 +47,9 @@ def up(c, data, name="logo.png", ctype="image/png"):
 
 anon = client(); anon.__enter__()   # runs app startup (creates the database)
 b = anon.get("/api/branding"); assert b.status_code == 200
-assert b.json() == {"name": None, "color": None, "logo": None, "product": "PointOne"}
+assert b.json() == {"name": None, "color": None, "logo": None, "product": "Briefhour"}
 assert anon.get("/api/admin/branding").status_code == 401
-print("1 sign-in page can read branding without signing in; nothing set yet → PointOne ✓")
+print("1 sign-in page can read branding without signing in; nothing set yet → Briefhour ✓")
 
 with client() as jane:
     login(jane, "jane@smithlaw.com", "first admin passphrase")
@@ -66,7 +75,7 @@ with client() as jane:
     assert r.status_code == 200, r.text
     assert sorted(r.json()["changed"]) == sorted(["FIRM_NAME", "BRAND_COLOR", "FIRM_ADDRESS", "FIRM_EMAIL", "PAYMENT_TERMS", "LAW_FIRM_ID"])
     assert config.get("BRAND_COLOR") == "#1f4e79" and config.get("FIRM_ADDRESS") == "100 Main Street\nSuite 400\nNew York, NY"
-    assert anon.get("/api/branding").json() == {"name": "Smith & Partners LLP", "color": "#1f4e79", "logo": None, "product": "PointOne"}
+    assert anon.get("/api/branding").json() == {"name": "Smith & Partners LLP", "color": "#1f4e79", "logo": None, "product": "Briefhour"}
     assert jane.put("/api/admin/branding", json={"values": {"BRAND_COLOR": "#333"}}).json()["changed"] == ["BRAND_COLOR"]
     assert config.get("BRAND_COLOR") == "#333333"
     jane.put("/api/admin/branding", json={"values": {"BRAND_COLOR": "#1f4e79"}})
@@ -90,7 +99,7 @@ with client() as jane:
     cid = db.execute("INSERT INTO clients(name) VALUES('Acme Logistics')")
     db.execute("INSERT INTO time_entries(user_id,client_id,work_date,tenths,rate_cents,narrative) VALUES(1,?,?,?,?,?)",
                (cid, "2026-12-10", 3, 45000, "Review lease."))
-    iid = jane.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
+    iid = _bill(jane, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
     html = jane.get(f"/invoices/{iid}.html").text
     assert "Smith &amp; Partners LLP" in html and 'src="data:image/png;base64,' in html and "Suite 400" in html
     assert "Net 30" in html and "billing@smithlaw.com" in html and "(212) 555-0100" in html
@@ -108,7 +117,7 @@ with client() as jane:
     os.environ["FIRM_NAME"] = "Env Firm LLP"
     assert anon.get("/api/branding").json()["name"] == "Env Firm LLP"
     os.environ.pop("FIRM_NAME")
-    print("6 removing the logo or clearing a field falls back to .env, then to PointOne ✓")
+    print("6 removing the logo or clearing a field falls back to .env, then to Briefhour ✓")
 
     # 7. audit
     acts = [r["action"] for r in db.query("SELECT action FROM audit_log WHERE action LIKE 'settings.branding%'")]

@@ -2,7 +2,9 @@
 import os
 import sqlite3
 
-DB_PATH = os.environ.get("DB_PATH", "/data/pointone.db")
+# Installs from when the app was called PointOne keep their existing database file.
+_OLD_DB, _NEW_DB = "/data/pointone.db", "/data/briefhour.db"
+DB_PATH = os.environ.get("DB_PATH") or (_OLD_DB if os.path.exists(_OLD_DB) and not os.path.exists(_NEW_DB) else _NEW_DB)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients (
@@ -123,6 +125,33 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS expenses (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER REFERENCES users(id),
+    client_id    INTEGER NOT NULL REFERENCES clients(id),
+    matter_id    INTEGER REFERENCES matters(id),
+    expense_date TEXT NOT NULL,          -- YYYY-MM-DD
+    code         TEXT NOT NULL,          -- UTBMS expense code, e.g. E112 court fees
+    description  TEXT NOT NULL,
+    quantity     REAL NOT NULL DEFAULT 1 CHECK (quantity > 0),
+    unit_cents   INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    invoice_id   INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS expenses_unbilled ON expenses(client_id, invoice_id, expense_date);
+
+CREATE TABLE IF NOT EXISTS timers (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id  INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    matter_id  INTEGER REFERENCES matters(id) ON DELETE SET NULL,
+    note       TEXT,
+    seconds    INTEGER NOT NULL DEFAULT 0,   -- time from earlier runs
+    started_at INTEGER,                      -- unix time while running, else NULL
+    work_date  TEXT NOT NULL
+);
+
 -- What was sent to an AI provider (never the content itself).
 CREATE TABLE IF NOT EXISTS ai_log (
     id         INTEGER PRIMARY KEY,
@@ -203,7 +232,7 @@ CREATE INDEX IF NOT EXISTS deliveries_due ON webhook_deliveries(status, next_at)
 
 # Entities exposed to other systems get a stable public uid, updated_at and deletion tombstones.
 TRACKED = {"clients": "client", "matters": "matter", "time_entries": "time_entry", "invoices": "invoice",
-           "match_rules": "rule", "users": "user"}
+           "match_rules": "rule", "users": "user", "expenses": "expense"}
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 _UUID = ("lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||"
          "substr('89ab',1+(abs(random())%4),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))")
@@ -248,6 +277,12 @@ _COLUMNS = [
     ("api_tokens", "user_id", "INTEGER REFERENCES users(id)"),
     ("time_entries", "user_id", "INTEGER REFERENCES users(id)"),
     ("mailboxes", "google_refresh_token", "TEXT"),
+    ("clients", "billing_rules", "TEXT"),                 # JSON, see bill_rules.py
+    ("time_entries", "billed_tenths", "INTEGER"),         # NULL = bill the time as worked; 0 = no charge
+    ("time_entries", "billed_narrative", "TEXT"),         # NULL = bill the narrative as recorded
+    ("invoices", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("invoices", "discount_note", "TEXT"),
+    ("invoices", "expenses_snapshot", "TEXT"),
+    ("emails", "logged_entry_id", "INTEGER"),             # the entry that covers this email, when several share one
 ]
 
 

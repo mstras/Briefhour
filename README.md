@@ -1,6 +1,13 @@
-# PointOne
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo.svg" alt="Briefhour" height="72">
+</picture>
 
-Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. Unbilled time becomes a printable invoice or a LEDES 1998B file, and everything can flow to other systems through exports, a REST API and webhooks. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
+# Briefhour
+
+<sub>Formerly PointOne. Existing installs keep working: see the [upgrade notes](CHANGELOG.md).</sub>
+
+Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. It finds sent email nobody logged, runs timers, and tracks expenses. Unbilled work becomes a draft bill to review, then a printable invoice or a LEDES 1998B file, and everything can flow to other systems through exports, a REST API and webhooks. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
 
 ![Inbox: folders on the left, an email filed under a client folder, with time and a narrative ready to save](docs/screenshots/inbox.png)
 
@@ -8,6 +15,10 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 <tr>
 <td width="50%"><img src="docs/screenshots/time.png" alt="Everyone's unbilled time by timekeeper, with an AI pre-bill review"><br><sub><b>Time</b> — every timekeeper's unbilled entries, optional AI pre-bill review, exports</sub></td>
 <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings: security checklist, users, mailbox, folders, AI, integrations"><br><sub><b>Settings</b> — security checklist, users, mailbox, folder mapping, AI, integrations</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/missed.png" alt="Missed time: sent email with no time logged, grouped by conversation and day"><br><sub><b>Missed time</b> — sent email with nothing logged, ready to log or dismiss</sub></td>
+<td width="50%"><img src="docs/screenshots/draft-bill.png" alt="Draft bill with write-downs, expenses, a discount and billing-rule warnings"><br><sub><b>Draft bill</b> — adjust hours, wording and discounts before anything is final</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter with timekeepers"><br><sub><b>Invoice</b> — grouped by matter, with timekeepers; print to PDF or export LEDES</sub></td>
@@ -20,14 +31,16 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 
 <sub>Screenshots use fictional sample data.</sub>
 
-## Why PointOne
+## Why Briefhour
 
 **The problem.** Much of a lawyer's billable work happens in email: reading, replying, reviewing attachments. Too often it goes unrecorded, or gets reconstructed at the end of the day or month, and minutes slip away on every message.
 
-**The answer.** PointOne reads the attorney's mailbox, works out the client and matter for each email, and lets them log the time in one tap, with a dictated narrative if they like. Unbilled time becomes an invoice or a LEDES file. Time is captured while the work is fresh, not rebuilt later.
+**The answer.** Briefhour reads the attorney's mailbox, works out the client and matter for each email, and lets them log the time in one tap, with a dictated narrative if they like. Unbilled time becomes an invoice or a LEDES file. Time is captured while the work is fresh, not rebuilt later.
 
 - **Capture more of the time you work.** Log time against the email itself, in tenths, with the client and matter filled in. Outlook folders like `Clients/Acme/Lease` do the tagging.
-- **Bill faster.** Unbilled entries turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
+- **Find what slipped through.** The missed-time list shows every email you sent outside the firm with no time against it, already grouped and estimated.
+- **Send bills clients accept.** Each client's billing rules are checked while time is being logged and again before the bill goes out.
+- **Bill faster.** Unbilled time and expenses turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
 - **Fits how lawyers already work.** Outlook and Microsoft 365, Gmail and Google Workspace, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
 - **Built for a firm.** Separate accounts for attorneys, paralegals and billing staff. Each mailbox is private, even from administrators. Two-factor sign-in.
 - **AI without the privacy trade-off.** Optional and off by default. It suggests time and narratives and reviews bills before they go out. It only runs on internal models or paid APIs with zero-training terms, and personal identifiers are removed first.
@@ -35,9 +48,9 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 - **No lock-in.** Export to Excel, CSV, JSON or LEDES, or connect practice-management and accounting systems through the REST API and webhooks.
 - **You own it.** Runs on your own server in Docker, with no per-seat subscription and no third party holding client email.
 
-**In short:** PointOne turns email work into billed time with one tap, without sending clients' confidential messages to someone else's cloud.
+**In short:** Briefhour turns email work into billed time with one tap, without sending clients' confidential messages to someone else's cloud.
 
-<sub>PointOne's controls support a firm's professional obligations; they don't replace the firm's own review under the rules of its jurisdiction.</sub>
+<sub>Briefhour's controls support a firm's professional obligations; they don't replace the firm's own review under the rules of its jurisdiction.</sub>
 
 ## Individual accounts
 
@@ -77,11 +90,57 @@ Each person at the firm signs in with their own email and password, sees only th
 2. **Inbox → To bill** lists new inbound and sent mail, already tagged by folder or by sender rule.
 3. Pick a time chip, or say it while dictating ("…point three"). Tap **● Dictate**, talk, then **■ Stop**. Whisper transcribes on your server.
 4. **Save** (⌘/Ctrl+Enter) records the entry and moves to the next email. **Not billable** dismisses the email.
-5. **Invoices** turns unbilled time for a client (one matter or all) into an invoice. Use View/PDF to print it or LEDES to e-bill.
+5. **Timer** in the header covers calls and other work with no email behind it.
+6. **Time → Missed time** shows what you sent but never logged.
+7. **Invoices** gathers a client's unbilled time and expenses (one matter or all) into a draft. Adjust it, issue it, then use View/PDF to print it or LEDES to e-bill.
+
+## Missed time
+
+**Time → Missed time** lists the email you sent to people outside the firm that has no time logged and isn't marked not billable. Messages in the same conversation on the same day become one line, with the client, matter, an estimate and a narrative filled in. Correct it and press **Log time**, or press **Not billable**. The tab shows how many are waiting from the last 7 days.
+
+- Estimates come from the length of what you wrote. They're a starting point, so check them before logging.
+- Only you see your list. No AI is involved.
+- It covers email only; calendar events and calls aren't included yet.
+
+## Timers
+
+**Timer** in the header starts the clock straight away; choose the client when you're done. You can keep several timers, but only one runs at a time, and starting another pauses it. Timers are kept on the server, so closing the browser or switching to your phone doesn't lose them. Time rounds up to the next tenth, and you can correct it before it's logged.
+
+<img src="docs/screenshots/timers.png" width="45%" alt="Two timers, one running">
+
+## Expenses
+
+**Time → Expenses** records filing fees, mileage, couriers and other costs against a client or matter, using the standard UTBMS expense codes (E101–E124). Quantity × price covers items such as miles or copies. Unbilled expenses are picked up by the next bill and appear as expense lines in the LEDES file.
+
+<img src="docs/screenshots/expenses.png" width="80%" alt="Unbilled expenses">
+
+## Draft bills
+
+**Create draft** collects unbilled time and expenses but doesn't issue anything. On the draft you can:
+
+- bill fewer hours than were worked, or mark a line **No charge** (it still shows on the invoice)
+- reword a narrative for the client
+- **hold back** a line for a later bill
+- add a discount, and preview the invoice
+
+These changes apply only to the bill. The hours and narrative originally recorded are kept, and the audit trail records the change. A bill can't show more hours than were worked. The invoice number is assigned when you press **Issue bill**; after that the bill is fixed and can only be voided. Discarding a draft returns everything to unbilled.
+
+## Client billing rules
+
+Many corporate clients set outside counsel guidelines and reject lines that break them. Under **Clients → set billing rules**, record what a client requires:
+
+- the most hours in one entry, or in one day per person
+- the highest rate, the oldest work accepted, the fewest words
+- no block billing, no vague narratives, task or activity codes required
+- words and expense types that aren't accepted
+
+Problems show while you log time, in the Time list and on the draft. For each client you choose whether they only **warn** or also **stop the bill** until someone gives a reason, which goes in the audit trail. These are fixed checks that run on your server, without AI. Block-billing and vague-wording checks look for typical patterns, so they can miss some lines and flag good ones.
+
+<img src="docs/screenshots/billing-rules.png" width="50%" alt="Billing rules for one client">
 
 ## Folders as client and matter placeholders
 
-Name folders after clients and matters, and PointOne tags everything filed there:
+Name folders after clients and matters, and Briefhour tags everything filed there:
 
 ```
 Clients/                         FOLDER_PATTERN=Clients/{client}/{matter}
@@ -94,7 +153,7 @@ Clients/                         FOLDER_PATTERN=Clients/{client}/{matter}
 - **Several layouts:** separate patterns with `;`, for example `Clients/{client}/{matter}; Matters/{client} - {matter}`. Placeholders can sit inside one folder name (`{client} - {matter}`). The matter part is optional.
 - **Outlook habits:** folders nested under the Inbox (`Inbox/Clients/…`) match too.
 - **Unknown names:** clients and matters that don't exist yet are created automatically (`FOLDER_AUTO_CREATE=1`). Existing ones match by name or code, ignoring case.
-- **Precedence:** a folder beats an address rule, because filing is a deliberate choice. When the attorney moves an email from the Inbox into a client folder in Outlook, PointOne follows it and re-tags it (unless it's already billed). It never creates a duplicate.
+- **Precedence:** a folder beats an address rule, because filing is a deliberate choice. When the attorney moves an email from the Inbox into a client folder in Outlook, Briefhour follows it and re-tags it (unless it's already billed). It never creates a duplicate.
 - **Other folders:** any folder can be mapped by hand (⚙ next to it), including ones that don't follow the pattern.
 
 <img src="docs/screenshots/folder-dialog.png" width="70%" alt="Mapping a folder to a client by hand">
@@ -104,7 +163,7 @@ Clients/                         FOLDER_PATTERN=Clients/{client}/{matter}
 
 ## Outlook / Microsoft 365 / Exchange
 
-PointOne is tested against the folder conventions of Exchange, Microsoft 365, Outlook.com, Gmail and Dovecot:
+Briefhour is tested against the folder conventions of Exchange, Microsoft 365, Outlook.com, Gmail and Dovecot:
 
 - **Folder names with special characters**, such as `Müller GmbH`, `Okafor & Co`, quotes or non-Latin scripts (the IMAP "modified UTF-7" encoding).
 - **Any hierarchy delimiter** (`/` or `.`), names sent as quoted strings or literals, and folders that exist only to hold others (`\Noselect`).
@@ -116,8 +175,8 @@ PointOne is tested against the folder conventions of Exchange, Microsoft 365, Ou
 
 1. In Microsoft Entra ID, go to **App registrations → New registration**. Under **Authentication**, set **Allow public client flows** to *Yes*.
 2. Under **API permissions**, add the delegated permission **IMAP.AccessAsUser.All** (Office 365 Exchange Online), plus `offline_access`, then grant consent.
-3. In PointOne, go to **Settings → Mail setup → Microsoft 365 / Outlook.com** and enter the application (client) ID. For Outlook.com accounts, set the tenant to `consumers`.
-4. Each person goes to **Settings → My account**, chooses **Microsoft 365 / Outlook.com** as the sign-in, then **Connect Microsoft account**, opens the link, enters the code and signs in. PointOne keeps the refresh token encrypted and renews it automatically.
+3. In Briefhour, go to **Settings → Mail setup → Microsoft 365 / Outlook.com** and enter the application (client) ID. For Outlook.com accounts, set the tenant to `consumers`.
+4. Each person goes to **Settings → My account**, chooses **Microsoft 365 / Outlook.com** as the sign-in, then **Connect Microsoft account**, opens the link, enters the code and signs in. Briefhour keeps the refresh token encrypted and renews it automatically.
 
 On-premises Exchange with IMAP enabled works with an ordinary password.
 
@@ -126,7 +185,7 @@ On-premises Exchange with IMAP enabled works with an ordinary password.
 Firm-wide mail settings live in **Settings → Mail setup**, so nothing has to be edited on the server or restarted when the firm adds Microsoft or Google sign-in, a new domain, or a different folder pattern. Each person still connects their own mailbox under **My account**.
 
 - **Microsoft 365 / Outlook.com:** an on/off switch, the application (client) ID and tenant.
-- **Google / Gmail:** an on/off switch, client ID, client secret (stored encrypted, never shown again) and PointOne's public address, with the redirect URI to copy into Google.
+- **Google / Gmail:** an on/off switch, client ID, client secret (stored encrypted, never shown again) and Briefhour's public address, with the redirect URI to copy into Google.
 - **Firm mail rules:** firm email domains, other firm addresses, the folder pattern, whether folder names create clients, and how often to check for mail. A new folder pattern is applied straight away to every known folder and to email not yet billed; folders mapped by hand are left alone.
 
 **Offering only one provider.** Turn off Microsoft or Google sign-in and it disappears from everyone's sign-in choices and can't be started. Mailboxes already using it pause with a message asking the person to switch; their sign-in is kept, so turning it back on resumes them. IMAP password / app password is always available.
@@ -137,10 +196,10 @@ Values saved here take priority over `.env`, and `.env` still works as a fallbac
 
 ## Firm branding
 
-Make PointOne look like the firm's own tool. In **Settings → Firm & branding**, an administrator sets:
+Make Briefhour look like the firm's own tool. In **Settings → Firm & branding**, an administrator sets:
 
 - **Logo:** PNG, JPEG or WebP under 512 KB, shown at the top left and on the sign-in page. SVG isn't accepted because it can carry script. The logo is visible before sign-in, so it shouldn't contain anything confidential.
-- **Firm name:** shown next to the logo, in the browser tab ("Smith & Partners LLP · PointOne") and on invoices. Without a logo, the firm's initials appear in the mark.
+- **Firm name:** shown next to the logo, in the browser tab ("Smith & Partners LLP · Briefhour") and on invoices. Without a logo, the firm's initials appear in the mark.
 - **Accent color:** used for buttons, links and highlights. Colors too light for white button text are refused.
 - **Invoice details:** address, phone, billing email, payment terms and the LEDES law firm ID.
 
@@ -159,16 +218,16 @@ Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly 
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Gmail API**.
 2. Under **Google Auth Platform**, set the audience to **Internal** (Google Workspace). Under **Data access**, add the scope `https://mail.google.com/`.
-3. Under **Clients**, create an OAuth client of type **Web application**, with the authorized redirect URI `https://<your PointOne address>/api/oauth/google/callback`.
-4. In PointOne, go to **Settings → Mail setup → Google / Gmail** and enter the client ID, client secret and PointOne's public `https://` address. The card shows the exact redirect URI to paste into Google.
+3. Under **Clients**, create an OAuth client of type **Web application**, with the authorized redirect URI `https://<your Briefhour address>/api/oauth/google/callback`.
+4. In Briefhour, go to **Settings → Mail setup → Google / Gmail** and enter the client ID, client secret and Briefhour's public `https://` address. The card shows the exact redirect URI to paste into Google.
 5. Each person goes to **Settings → My account**, chooses **Google / Gmail** as the sign-in, and presses **Sign in with Google**.
 
 <img src="docs/screenshots/mailbox-google.png" width="70%" alt="My mailbox set to Google / Gmail with a Sign in with Google button">
 
 What to expect:
-- **The permission sounds broader than it is.** Google's consent screen asks to "read, compose, send and permanently delete" email, because `https://mail.google.com/` is the only Google scope that allows IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.
-- **Sign-in is tied to the PointOne user.** Google sends the browser back to PointOne, and the result is accepted only for the same signed-in person who started it, only for the mailbox address on their account, and only if the mail permission was granted. Anything else is refused and revoked at Google.
-- **Tokens:** the refresh token is stored encrypted (AES-256-GCM). Disconnecting, or changing the mailbox address, also revokes PointOne's access at Google.
+- **The permission sounds broader than it is.** Google's consent screen asks to "read, compose, send and permanently delete" email, because `https://mail.google.com/` is the only Google scope that allows IMAP. Briefhour still opens folders read-only and never changes, sends or deletes mail.
+- **Sign-in is tied to the Briefhour user.** Google sends the browser back to Briefhour, and the result is accepted only for the same signed-in person who started it, only for the mailbox address on their account, and only if the mail permission was granted. Anything else is refused and revoked at Google.
+- **Tokens:** the refresh token is stored encrypted (AES-256-GCM). Disconnecting, or changing the mailbox address, also revokes Briefhour's access at Google.
 - **Workspace admins** who restrict third-party apps need to mark the client ID as trusted under **Security → Access and data control → API controls**, and IMAP must be on for users.
 
 **Personal @gmail.com accounts** can't use an Internal app. For those, an [App Password](https://myaccount.google.com/apppasswords) is simpler: turn on 2-Step Verification, create an App Password, and choose **IMAP password / app password** as the sign-in with server `imap.gmail.com`. (An External app works too, but Google limits unverified Gmail apps to test users whose sign-ins expire after 7 days, and verification requires a security assessment.)
@@ -176,7 +235,7 @@ What to expect:
 ## AI (optional, off by default)
 
 > ### ⚠️ Data policy — read before enabling
-> Client email and billing records are **privileged and confidential**. PointOne will only talk to an AI model that you configure, only when someone presses an AI button, and only after you set `AI_POLICY_ACK=no-training-confirmed`.
+> Client email and billing records are **privileged and confidential**. Briefhour will only talk to an AI model that you configure, only when someone presses an AI button, and only after you set `AI_POLICY_ACK=no-training-confirmed`.
 >
 > **Use only:**
 > - **Internal models** running on hardware you control (Ollama, vLLM, LM Studio, llama.cpp), or
@@ -195,7 +254,7 @@ The terms below were checked in December 2026. They change, so verify them yours
 | Kind | Examples | What their terms say |
 |---|---|---|
 | **Internal (best)** | Ollama, vLLM, LM Studio with open-weight models (Llama, Qwen, Mistral, Gemma) | Data never leaves your server. |
-| Paid API | **OpenAI API** (`AI_PROVIDER=openai`) | API data isn't used to train or improve models unless you opt in. Abuse-monitoring logs are kept up to 30 days by default; Zero Data Retention needs OpenAI's approval. PointOne sends `store: false`. |
+| Paid API | **OpenAI API** (`AI_PROVIDER=openai`) | API data isn't used to train or improve models unless you opt in. Abuse-monitoring logs are kept up to 30 days by default; Zero Data Retention needs OpenAI's approval. Briefhour sends `store: false`. |
 | Paid API | **Anthropic API** (`anthropic`) | The commercial terms forbid training on customer content from paid services. |
 | Paid cloud | **Azure OpenAI / Azure AI Foundry** (`azure_openai`) | Prompts and completions aren't used to train models and aren't available to OpenAI. Prompts may be kept up to 30 days for abuse monitoring unless you get an exemption. |
 | Paid cloud | **Amazon Bedrock** (through an OpenAI-compatible gateway, `openai_compatible`) | Bedrock doesn't store or log prompts, train on them, or share them with model providers. Some newer models have their own data-sharing terms, so check each model. |
@@ -203,7 +262,7 @@ The terms below were checked in December 2026. They change, so verify them yours
 
 **Do not use:** ChatGPT, Claude.ai, Gemini or Copilot consumer apps; any free API quota; "playground" keys; unknown third-party wrappers.
 
-### What the AI does in PointOne
+### What the AI does in Briefhour
 
 | Feature | Where | What is sent |
 |---|---|---|
@@ -217,16 +276,14 @@ Safeguards:
 - **Visible status:** the header badge shows which provider is active, and clicking it shows the policy.
 
 ### Other ways AI could help (ideas for later versions)
-- **Missed-time finder:** at the end of the day, list sent emails, meetings and documents with no time entry.
-- **Thread rollup:** one entry for a whole back-and-forth instead of one per message.
-- **Billing-guideline checks:** compare entries against each client's outside-counsel guidelines (task limits, banned phrases, rate caps).
+- **Reading guidelines:** turn a client's outside-counsel guidelines document into billing rules for someone to approve.
 - **Matter summaries:** a running summary of each matter drawn from its folder, for status reports and invoice cover letters.
 - **Suggested filing:** propose which client folder an Inbox email belongs in.
 - **Smart rules:** learn sender-to-client rules from the attorney's corrections, without sending data anywhere.
 
 ## Data protection, retention and compliance
 
-PointOne holds privileged client communications, so it's built around a lawyer's duty under ABA Model Rule 1.6(c) to make reasonable efforts to protect them. **[COMPLIANCE.md](COMPLIANCE.md)** maps each relevant rule and opinion (Model Rules 1.1, 1.6(c) and 1.15; ABA Formal Opinions 477R, 483 and 512; GDPR Article 17) to the feature that addresses it. **[SECURITY.md](SECURITY.md)** has the deployment checklist. *(Not legal advice: confirm your own jurisdiction's rules.)*
+Briefhour holds privileged client communications, so it's built around a lawyer's duty under ABA Model Rule 1.6(c) to make reasonable efforts to protect them. **[COMPLIANCE.md](COMPLIANCE.md)** maps each relevant rule and opinion (Model Rules 1.1, 1.6(c) and 1.15; ABA Formal Opinions 477R, 483 and 512; GDPR Article 17) to the feature that addresses it. **[SECURITY.md](SECURITY.md)** has the deployment checklist. *(Not legal advice: confirm your own jurisdiction's rules.)*
 
 <img src="docs/screenshots/compliance.png" width="80%" alt="Security and compliance checklist and retention schedule">
 
@@ -250,7 +307,7 @@ PointOne holds privileged client communications, so it's built around a lawyer's
 
 ## Moving data to other systems
 
-PointOne has three ways to get data out. They all use the same record shapes, so a field means the same thing wherever you see it.
+Briefhour has three ways to get data out. They all use the same record shapes, so a field means the same thing wherever you see it.
 
 | | Best for | Where |
 |---|---|---|
@@ -262,7 +319,7 @@ PointOne has three ways to get data out. They all use the same record shapes, so
 
 ### Exports
 - **Excel workbook:** one sheet per table, with real numbers and dates, filters and frozen headers.
-- **ZIP bundle:** `pointone.json` (everything), one CSV per table, LEDES 1998B and printable HTML for every invoice, and a README. This is the "take all my data elsewhere" button.
+- **ZIP bundle:** `briefhour.json` (everything), one CSV per table, LEDES 1998B and printable HTML for every invoice, and a README. This is the "take all my data elsewhere" button.
 - **JSON / CSV per table / combined LEDES.**
 - **Custom-column presets:** match the exact columns, headers, date format, time unit (hours, minutes or hh:mm) and delimiter another system's importer expects. Three are built in (simple timesheet, accounting lines, minutes); add your own in Settings.
 - **Filters** for every export: client, date range, billed or unbilled.
@@ -271,18 +328,18 @@ PointOne has three ways to get data out. They all use the same record shapes, so
 ### REST API
 
 ```bash
-TOKEN=p1_…   # Settings → API tokens (scopes: read, write, emails)
+TOKEN=bh_…   # Settings → API tokens (scopes: read, write, emails)
 
 # what changed since my last sync (including deletions)? store next_since for next time
-curl -H "Authorization: Bearer $TOKEN" "https://pointone.example.com/api/v1/changes?since=2026-12-01T00:00:00Z"
+curl -H "Authorization: Bearer $TOKEN" "https://briefhour.example.com/api/v1/changes?since=2026-12-01T00:00:00Z"
 
 # unbilled time for one client, 200 at a time
-curl -H "Authorization: Bearer $TOKEN" "https://pointone.example.com/api/v1/time-entries?client_id=3&billed=false&limit=200"
+curl -H "Authorization: Bearer $TOKEN" "https://briefhour.example.com/api/v1/time-entries?client_id=3&billed=false&limit=200"
 
 # log a phone call from another system (safe to retry with the same key)
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -H "Content-Type: application/json" \
   -d '{"client_uid":"…","matter_uid":"…","minutes":17,"narrative":"Telephone conference with client re: lease renewal."}' \
-  https://pointone.example.com/api/v1/time-entries
+  https://briefhour.example.com/api/v1/time-entries
 ```
 
 | Endpoint | |
@@ -292,7 +349,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -
 | `GET/POST /clients`, `GET/PATCH /clients/{id}` | |
 | `GET/POST /matters`, `GET/PATCH /matters/{id}` | |
 | `GET/POST /time-entries`, `GET/PATCH/DELETE /time-entries/{id}` | Billed entries are read-only |
-| `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST invoices unbilled time for a period; DELETE voids |
+| `GET/POST /expenses`, `GET/PATCH/DELETE /expenses/{id}` | Billed expenses are read-only |
+| `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST issues an invoice for a period's unbilled time and expenses in one step, with no draft; a client whose rules stop the bill needs an `override` reason. DELETE voids. Drafts made in the app aren't listed |
 | `GET /invoices/{id}/ledes`, `/invoices/{id}/html` | |
 | `GET /emails` | The token owner's own mailbox only; `include_body=true` needs the `emails` scope |
 | `GET /changes?since=` | Everything changed since a point in time, plus deletions and `next_since` |
@@ -308,13 +366,13 @@ Conventions:
 
 ### Webhooks
 
-Events: `time_entry.created|updated|deleted`, `invoice.created|voided`, `client.created|updated`, `matter.created|updated`.
+Events: `time_entry.created|updated|deleted`, `expense.created|updated|deleted`, `invoice.created|voided`, `client.created|updated`, `matter.created|updated`.
 
 ```json
 {"id": "evt_…", "type": "time_entry.created", "created_at": "2026-12-17T21:04:11.120Z", "data": { …same shape as the API… }}
 ```
 
-Every request carries `X-PointOne-Signature: t=<unix>,v1=<hex>`, where `v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. To verify a request:
+Every request carries `X-Briefhour-Signature: t=<unix>,v1=<hex>`, where `v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. (The same values are also sent as `X-PointOne-*` for receivers set up before the rename.) To verify a request:
 
 ```python
 import hmac, hashlib, time
@@ -338,7 +396,7 @@ sudo chown -R 1000:1000 data secrets && chmod 600 secrets/data.key   # the conta
 docker compose up -d --build   # data is kept in ./data; the encryption key is mounted as a Docker secret
 # optional internal model for AI:
 docker compose --profile llm up -d
-docker exec pointone-ollama ollama pull llama3.2:3b
+docker exec briefhour-ollama ollama pull llama3.2:3b
 ```
 
 Then sign in as the administrator and turn on two-factor (Settings → My account). Add your colleagues in Settings → Users, and remove `APP_PASSWORD` from `.env`: it's used only on the first start. Each person connects their own mailbox under Settings → My account.
@@ -358,19 +416,21 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 |---|---|
 | `users` | email, name, role, scrypt password hash, encrypted TOTP secret, timekeeper ID/class/rate, lockout and session state |
 | `mailboxes` | one per user: server, sign-in method, encrypted password or Microsoft refresh token, sync settings and status |
-| `clients` | name, code (LEDES CLIENT_ID), default rate |
+| `clients` | name, code (LEDES CLIENT_ID), default rate, billing rules |
 | `matters` | per client: name, firm number, client's matter id, rate override |
 | `folders` | server name (raw and decoded), type (inbox, sent, junk…), sync override, mapped client and matter, and how the mapping was set (pattern or manual) |
 | `match_rules` | `jane@acme.com` or `@acme.com` → client (+ optional matter) |
 | `emails` | per-user IMAP copy: headers, encrypted body, folder, direction in/out, thread key, client/matter, status new/logged/ignored |
-| `time_entries` | timekeeper (user), client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice |
-| `invoices` | number `YYYY-NNNN`, client, optional matter, period, total. Voiding returns its entries to unbilled. |
+| `time_entries` | timekeeper (user), client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice, and the billed hours and wording if the draft changed them |
+| `expenses` | client, matter, date, UTBMS expense code, description, quantity × unit price, invoice |
+| `timers` | per user: client, matter, note, accumulated seconds, running since |
+| `invoices` | number `YYYY-NNNN`, client, optional matter, period, status (draft, issued, void), discount, total. Voiding returns its time and expenses to unbilled. |
 | `ai_log` | time, feature, provider, model, characters sent, success. No content. |
 | `audit_log` | append-only, hash-chained trail of who did what, when, from where |
 | `deleted_records` | tombstones for API sync |
 | `api_tokens`, `webhooks`, `webhook_deliveries` | integration settings and delivery log |
 
-`clients`, `matters`, `time_entries`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
+`clients`, `matters`, `time_entries`, `expenses`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
 
 The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`. It is stored on each entry, so a later rate change doesn't alter time already logged. Entries on an invoice are locked until that invoice is voided.
 
@@ -380,12 +440,15 @@ SQLite and Whisper always run on your own server. Email text leaves it only if y
 
 ## Prebuilt images
 
-Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`, which publishes `ghcr.io/<owner>/pointone` for amd64 and arm64. To use it instead of building locally, set `POINTONE_IMAGE=ghcr.io/<owner>/pointone:latest` and run `docker compose pull && docker compose up -d`.
+Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`, which publishes `ghcr.io/<owner>/briefhour` for amd64 and arm64. To use it instead of building locally, set `BRIEFHOUR_IMAGE=ghcr.io/<owner>/briefhour:latest` and run `docker compose pull && docker compose up -d`.
 
 ## Roadmap
 - Single sign-on (OIDC / SAML) and WebAuthn passkeys
 - Per-matter rates for individual timekeepers
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
-- Multiple timekeepers (attorney + paralegal) with per-person rates
+- Calendar events alongside missed email, and rebuilding past weeks
+- Payments and overdue bills
+- Reports for partners: hours, write-downs and unbilled work
+- Flat fees, retainers and matter budgets
 - Ready-made connectors for QuickBooks / Clio on top of the API
 - The AI ideas listed above

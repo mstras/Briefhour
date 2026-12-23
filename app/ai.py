@@ -6,7 +6,7 @@ Email and billing data is privileged and confidential. Only two kinds of model m
   2. Paid, commercial API services whose contract states that customer prompts and outputs are NOT used
      to train or improve models (ideally with zero data retention).
 Free tiers, consumer chat apps and any service that may learn from submitted data must never be used.
-PointOne refuses to call any provider until AI_POLICY_ACK is set to the exact confirmation string.
+Briefhour refuses to call any provider until AI_POLICY_ACK is set to the exact confirmation string.
 """
 import json
 import logging

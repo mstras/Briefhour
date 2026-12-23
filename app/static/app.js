@@ -1,4 +1,4 @@
-// PointOne UI — vanilla JS. All email content is untrusted: always go through esc().
+// Briefhour UI — vanilla JS. All email content is untrusted: always go through esc().
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -13,6 +13,8 @@ let emails = [];
 let folderList = [];
 let selFolder = "";
 let AI = { enabled: false };
+const issueTags = (list) => (list || []).map((i) => `<div class="issue-line">⚠ ${esc(i.message)}</div>`).join("");
+const savedMsg = (msg, r) => r?.issues?.length ? toast(`${msg}. Client rules: ${r.issues.map((i) => i.message).join("; ")}`, 7000) : toast(msg);
 let ME = null;
 const can = (p) => !!ME && ME.perms.includes(p);
 let current = null; // email detail
@@ -43,14 +45,14 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.data
 function showTab(name) {
   $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
-  Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadEntries, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.()).catch(() => {});
+  Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadTimeTab, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.()).catch(() => {});
 }
 
 // ---------- clients cache / selects ----------
 async function loadClients() {
   clients = await api("/api/clients");
   const opts = clients.filter((c) => c.active).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
-  for (const id of ["#fClient", "#tClient"]) { const s = $(id), v = s.value; s.innerHTML = `<option value="">All clients</option>` + opts; s.value = v; }
+  for (const id of ["#fClient", "#tClient", "#xClient"]) { const s = $(id), v = s.value; s.innerHTML = `<option value="">All clients</option>` + opts; s.value = v; }
   const ic = $("#iClient"), v = ic.value; ic.innerHTML = opts; if (v) ic.value = v; fillMatters($("#iMatter"), ic.value, true);
 }
 const clientById = (id) => clients.find((c) => c.id == id);
@@ -198,6 +200,7 @@ function renderDetail() {
         <input type="date" id="dDate" value="${localDate(e.sent_at)}">
       </div>
       <div class="raw" id="raw"></div>
+      <div id="ruleOut"></div>
       <textarea id="narr" rows="3" placeholder="Narrative, e.g. Review correspondence from opposing counsel re: discovery deadline."></textarea>
       <details class="small" style="margin-top:6px"><summary class="muted">UTBMS codes</summary>
         <div class="row" style="margin-top:6px"><input id="dTask" placeholder="Task (L120)"><input id="dAct" placeholder="Activity (A106)"></div></details>
@@ -208,10 +211,11 @@ function renderDetail() {
       ${e.entries.length ? `<div class="prior">Logged: ${e.entries.map((x) => `${hrs(x.tenths)}h — ${esc(x.narrative)}`).join("<br>")}</div>` : ""}
     </div>`;
   fillMatters($("#dMatter"), e.client_id, false, e.matter_id || "");
-  $("#dClient").onchange = () => fillMatters($("#dMatter"), $("#dClient").value);
+  $("#dClient").onchange = () => { fillMatters($("#dMatter"), $("#dClient").value); ruleCheck(); };
+  for (const id of ["#narr", "#dTask", "#dAct", "#dDate", "#dMatter"]) $(id).addEventListener("input", ruleCheck);
   $("#back").onclick = () => $(".inbox").classList.remove("show-detail");
-  $("#chips").onclick = (ev) => { const b = ev.target.closest(".chip"); if (!b) return; selTenths = +b.dataset.t; $("#customH").value = ""; $$(".chip").forEach((c) => c.classList.toggle("on", c === b)); };
-  $("#customH").oninput = (ev) => { selTenths = Math.round(parseFloat(ev.target.value) * 10) || null; $$(".chip").forEach((c) => c.classList.remove("on")); };
+  $("#chips").onclick = (ev) => { const b = ev.target.closest(".chip"); if (!b) return; selTenths = +b.dataset.t; $("#customH").value = ""; $$(".chip").forEach((c) => c.classList.toggle("on", c === b)); ruleCheck(); };
+  $("#customH").oninput = (ev) => { selTenths = Math.round(parseFloat(ev.target.value) * 10) || null; $$(".chip").forEach((c) => c.classList.remove("on")); ruleCheck(); };
   $("#dAssign").onclick = assignEmail;
   $("#skip").onclick = async () => { await api(`/api/emails/${e.id}`, { method: "PATCH", body: { status: "ignored" } }); advance(); };
   $("#save").onclick = saveEntry;
@@ -226,11 +230,27 @@ function renderDetail() {
   $("#narr").onkeydown = (ev) => { if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") saveEntry(); };
 }
 
+// show this client's billing-rule problems while the entry is being written
+function ruleCheck() {
+  clearTimeout(ruleCheck._t);
+  ruleCheck._t = setTimeout(async () => {
+    const cid = +$("#dClient")?.value, out = $("#ruleOut"); if (!out) return;
+    if (!clientById(cid)?.billing_rules || !$("#narr").value.trim()) { out.innerHTML = ""; return; }
+    const seq = ruleCheck._n = (ruleCheck._n || 0) + 1;
+    try {
+      const r = await api("/api/entries/check", { method: "POST", bg: true, body: { client_id: cid, matter_id: +$("#dMatter").value || null, tenths: selTenths || 0,
+        narrative: $("#narr").value, task_code: $("#dTask").value.trim() || null, activity_code: $("#dAct").value.trim() || null, work_date: $("#dDate").value } });
+      if (seq === ruleCheck._n) out.innerHTML = issueTags(r.issues);
+    } catch {}
+  }, 400);
+}
+
 function setTenths(t) {
   selTenths = t;
   const chip = $(`.chip[data-t="${t}"]`);
   $$(".chip").forEach((c) => c.classList.toggle("on", c === chip));
   $("#customH").value = chip ? "" : hrs(t);
+  ruleCheck();
 }
 
 async function aiSuggest() {
@@ -266,13 +286,13 @@ async function saveEntry() {
   if (!narrative) return toast("Add a narrative (type or dictate)");
   $("#save").disabled = true;
   try {
-    await api("/api/entries", { method: "POST", body: {
+    const r = await api("/api/entries", { method: "POST", body: {
       client_id: cid, matter_id: +$("#dMatter").value || null, email_id: current.id, tenths: selTenths,
       work_date: $("#dDate").value, narrative, dictation_raw: $("#raw").dataset.text || null,
       task_code: $("#dTask").value.trim() || null, activity_code: $("#dAct").value.trim() || null } });
-    toast(`Logged ${hrs(selTenths)}h`);
+    savedMsg(`Logged ${hrs(selTenths)}h`, r); loadMissedCount();
     advance();
-  } finally { const s = $("#save"); if (s) s.disabled = false; }
+  } catch (err) { toast(err.message, 5000); } finally { const s = $("#save"); if (s) s.disabled = false; }
 }
 
 async function advance() {
@@ -334,14 +354,14 @@ async function loadEntries() {
   $("#tRows").innerHTML = entries.map((e) => `<tr>
     <td>${esc(e.work_date)}</td>
     <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(e.user_name || "—")}</div>` : ""}</td>
-    <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag">#${esc(e.invoice_number)}</span>` : ""}${e.email_subject ? `<div class="muted small">✉ ${esc(e.email_subject)}</div>` : ""}</td>
+    <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag ${e.invoice_status === "draft" ? "draft" : ""}">${e.invoice_status === "draft" ? "on a draft bill" : "#" + esc(e.invoice_number)}</span>` : ""}${issueTags(e.issues)}${e.email_subject ? `<div class="muted small">✉ ${esc(e.email_subject)}</div>` : ""}</td>
     <td class="num">${hrs(e.tenths)}</td><td class="num">${money(e.amount_cents)}</td>
     <td class="num">${e.invoice_id || !(e.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button> <button class="linkbtn" data-del="${e.id}">✕</button>`}</td></tr>`).join("");
 }
 $("#tRows").addEventListener("click", async (ev) => {
   const ed = ev.target.dataset.edit, del = ev.target.dataset.del;
   if (ed) editEntry(entries.find((x) => x.id == ed));
-  if (del && confirm("Delete this time entry?")) { await api("/api/entries/" + del, { method: "DELETE" }); loadEntries(); }
+  if (del && confirm("Delete this time entry?")) { try { await api("/api/entries/" + del, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); } loadEntries(); loadMissedCount(); }
 });
 $("#tManual").onclick = () => editEntry(null);
 let review = null;
@@ -390,7 +410,7 @@ function editEntry(e) {
     const body = { ...(can("time.edit_all") ? { user_id: +f.user_id.value } : {}), client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, work_date: f.work_date.value,
       tenths: Math.round(parseFloat(f.hours.value) * 10), narrative: f.narrative.value, task_code: f.task_code.value || null,
       activity_code: f.activity_code.value || null, email_id: e?.email_id || null };
-    try { await api(e ? "/api/entries/" + e.id : "/api/entries", { method: e ? "PUT" : "POST", body }); toast("Saved"); loadEntries(); }
+    try { savedMsg("Saved", await api(e ? "/api/entries/" + e.id : "/api/entries", { method: e ? "PUT" : "POST", body })); loadEntries(); }
     catch (err) { toast(err.message, 4000); }
   };
   dlg.returnValue = ""; dlg.showModal();
@@ -414,7 +434,8 @@ function renderClients() {
           ${can("export") ? `<a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>` : ""}
           ${can("admin") ? `<button class="linkbtn" data-erase="${c.id}">Erase…</button>` : ""}
         </span></h3>
-      <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}</div>
+      <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}${c.unbilled_expense_cents ? ` + ${money(c.unbilled_expense_cents)} expenses` : ""}
+        · ${ruleSummary(c)} ${can("clients.manage") ? `<button class="linkbtn plain" data-rules="${c.id}">${c.billing_rules ? "edit rules" : "set billing rules"}</button>` : ""}</div>
       <div class="cols">
         <div><strong class="small">Matters</strong>
           <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
@@ -437,6 +458,7 @@ $("#clientCards").addEventListener("submit", async (ev) => {
   await loadClients(); renderClients();
 });
 $("#clientCards").addEventListener("click", async (ev) => {
+  if (ev.target.dataset.rules) return openRules(+ev.target.dataset.rules);
   const h = ev.target.closest("[data-hold]");
   if (h) {
     const on = h.dataset.on === "1";
@@ -461,6 +483,34 @@ $("#clientCards").addEventListener("click", async (ev) => {
   if (ev.target.dataset.rule) { await api("/api/rules/" + ev.target.dataset.rule, { method: "DELETE" }); await loadClients(); renderClients(); }
 });
 
+const RULE_FLAGS = ["no_block_billing", "no_vague", "require_task_code", "require_activity_code"];
+function ruleSummary(c) {
+  const r = c.billing_rules; if (!r) return "No billing rules";
+  const n = ["max_tenths_entry", "max_tenths_day", "max_rate_cents", "min_words", "max_age_days", ...RULE_FLAGS].filter((k) => r[k]).length + (r.banned.length ? 1 : 0) + (r.excluded_expenses.length ? 1 : 0);
+  return `${n} billing rule${n === 1 ? "" : "s"}${r.mode === "block" ? ", enforced" : ""}`;
+}
+function openRules(cid) {
+  const c = clientById(cid), r = c.billing_rules || {}, dlg = $("#rulesDlg"), f = $("#rulesForm");
+  $("#rulesTitle").textContent = `Billing rules: ${c.name}`;
+  f.max_h_entry.value = r.max_tenths_entry ? hrs(r.max_tenths_entry) : ""; f.max_h_day.value = r.max_tenths_day ? hrs(r.max_tenths_day) : "";
+  f.max_rate.value = r.max_rate_cents ? (r.max_rate_cents / 100).toFixed(2) : ""; f.max_age_days.value = r.max_age_days || ""; f.min_words.value = r.min_words || "";
+  for (const k of RULE_FLAGS) f[k].checked = !!r[k];
+  f.banned.value = (r.banned || []).join(", "); f.excluded_expenses.value = (r.excluded_expenses || []).join(", ");
+  f.mode.value = r.mode || "warn"; f.notes.value = r.notes || "";
+  dlg.onclose = async () => {
+    if (dlg.returnValue !== "ok") return;
+    const n = (v, k = 1) => v ? Math.round(+v * k) : null, list = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
+    try {
+      await api(`/api/clients/${cid}/billing-rules`, { method: "PUT", body: { max_tenths_entry: n(f.max_h_entry.value, 10), max_tenths_day: n(f.max_h_day.value, 10),
+        max_rate_cents: n(f.max_rate.value, 100), max_age_days: n(f.max_age_days.value), min_words: n(f.min_words.value), banned: list(f.banned.value),
+        excluded_expenses: list(f.excluded_expenses.value.toUpperCase()), mode: f.mode.value, notes: f.notes.value, ...Object.fromEntries(RULE_FLAGS.map((k) => [k, f[k].checked])) } });
+      toast("Billing rules saved");
+    } catch (err) { toast(err.message, 5000); }
+    await loadClients(); renderClients();
+  };
+  dlg.returnValue = ""; dlg.showModal();
+}
+
 // ---------- invoices tab ----------
 $("#iClient").onchange = () => fillMatters($("#iMatter"), $("#iClient").value, true);
 $("#invForm").start.value = firstOfMonth(); $("#invForm").end.value = today();
@@ -469,24 +519,229 @@ $("#invForm").onsubmit = async (ev) => {
   const f = ev.target;
   try {
     const { id } = await api("/api/invoices", { method: "POST", body: { client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, start: f.start.value, end: f.end.value } });
-    toast("Invoice created"); loadInvoices(); loadClients(); window.open(`/invoices/${id}.html`, "_blank");
+    await loadInvoices(); loadClients(); openDraft(id);
   } catch (err) { toast(err.message, 4000); }
 };
 async function loadInvoices() {
   const rows = await api("/api/invoices");
-  $("#invRows").innerHTML = rows.map((i) => `<tr class="${i.status === "void" ? "muted" : ""}">
-    <td>${esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td><td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}</div>` : ""}</td>
+  $("#invRows").innerHTML = rows.map((i) => { const dr = i.status === "draft"; return `<tr class="${i.status === "void" ? "muted" : ""}">
+    <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td><td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}</div>` : ""}</td>
     <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
-    <td class="num"><a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
+    <td class="num">${dr ? `<button data-draft="${i.id}">Review</button>` : `<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
       <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
-      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No invoices yet.</td></tr>`;
+      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}`}</td></tr>`; }).join("") || `<tr><td colspan="5" class="muted">No invoices yet.</td></tr>`;
 }
 $("#invRows").addEventListener("click", async (ev) => {
+  if (ev.target.dataset.draft) return openDraft(+ev.target.dataset.draft);
   const id = ev.target.dataset.void;
   if (!id) return;
-  const reason = prompt("Void this invoice? It stays on record marked VOID and its time goes back to unbilled.\n\nReason:");
+  const reason = prompt("Void this invoice? It stays on record marked VOID, and its time and expenses go back to unbilled.\n\nReason:");
   if (reason === null) return;
-  await api(`/api/invoices/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); loadInvoices(); loadClients();
+  try { await api(`/api/invoices/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); }
+  loadInvoices(); loadClients();
+});
+
+// ---------- draft bill ----------
+let DRAFT = null;
+async function openDraft(id) {
+  try { DRAFT = await api(`/api/invoices/${id}`); } catch (err) { toast(err.message, 5000); return loadInvoices(); }
+  renderDraft(); $("#draftBox").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+function renderDraft() {
+  const d = DRAFT, box = $("#draftBox"), iss = d.issues;
+  box.classList.toggle("hidden", !d); if (!d) return;
+  box.innerHTML = `<div class="dlg-head"><h3>Draft bill: ${esc(d.client_name)}${d.matter_name ? ` · ${esc(d.matter_name)}` : ""}</h3><button class="icon" id="dfClose" aria-label="Close">✕</button></div>
+    <p class="muted small">${esc(d.period_start)} – ${esc(d.period_end)}. Changes here affect only the bill; the time as recorded is kept. The client sees billed hours, not hours worked.</p>
+    ${iss.count ? `<div class="issue-box">⚠ ${iss.count} problem${iss.count > 1 ? "s" : ""} with this client's billing rules${iss.mode === "block" ? ". Fix them, or give a reason when you issue the bill." : "."}</div>` : ""}
+    <div class="scroll"><table class="grid draft"><thead><tr><th>Date</th><th>By</th><th>Narrative on the bill</th><th class="num">Worked</th><th class="num">Bill</th><th>No charge</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+    ${d.lines.map((l) => `<tr data-line="${l.id}"><td>${esc(l.work_date)}${l.matter_name ? `<div class="muted small">${esc(l.matter_name)}</div>` : ""}</td><td>${esc(l.timekeeper.id || l.timekeeper.name)}</td>
+      <td><textarea rows="2" data-f="narrative" aria-label="Narrative">${esc(l.narrative)}</textarea>${issueTags(iss.entries[l.id])}</td>
+      <td class="num">${hrs(l.worked_tenths)}</td>
+      <td class="num"><input type="number" data-f="billed_hours" aria-label="Hours to bill" step="0.1" min="0.1" max="${hrs(l.worked_tenths)}" value="${hrs(l.no_charge ? l.worked_tenths : l.tenths)}" ${l.no_charge ? "disabled" : ""}></td>
+      <td><input type="checkbox" data-f="no_charge" aria-label="No charge" ${l.no_charge ? "checked" : ""}></td>
+      <td class="num">${l.amount_cents < Math.round(+l.worked_amount * 100) ? `<s class="muted small">${money(Math.round(+l.worked_amount * 100))}</s><br>` : ""}${l.no_charge ? "No charge" : money(l.amount_cents)}</td>
+      <td class="num"><button class="linkbtn plain" data-off="${l.id}" title="Leave unbilled for a later bill">Hold back</button></td></tr>`).join("")}
+    ${d.expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td></td><td>${esc(x.description)} <span class="muted small">${esc(x.category)}</span>${issueTags(iss.expenses[x.id])}</td><td></td><td></td><td></td>
+      <td class="num">${money(x.amount_cents)}</td><td class="num"><button class="linkbtn plain" data-offx="${x.id}" title="Leave unbilled for a later bill">Hold back</button></td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="draft-foot">
+      <div class="row"><label>Discount ($) <input type="number" id="dfDisc" min="0" step="0.01" value="${d.discount_cents ? (d.discount_cents / 100).toFixed(2) : ""}"></label>
+        <label>Shown as <input id="dfNote" maxlength="200" placeholder="Courtesy discount" value="${esc(d.discount_note || "")}"></label></div>
+      <div class="draft-total">Fees ${money(d.fees_cents)}${d.expenses_cents ? ` + expenses ${money(d.expenses_cents)}` : ""}${d.discount_cents ? ` − discount ${money(d.discount_cents)}` : ""}<strong>${money(d.total_cents)}</strong></div>
+    </div>
+    <div class="actions"><button class="danger" id="dfDiscard">Discard draft</button><a class="button ghost" target="_blank" href="/invoices/${d.id}.html">Preview</a><button id="dfIssue">Issue bill</button></div>`;
+}
+async function draftSave(body) {
+  try { DRAFT = await api(`/api/invoices/${DRAFT.id}`, { method: "PATCH", body }); renderDraft(); loadInvoices(); return true; }
+  catch (err) { toast(err.message, 6000); renderDraft(); return false; }
+}
+$("#draftBox").addEventListener("change", (ev) => {
+  const t = ev.target, tr = t.closest("[data-line]");
+  if (tr) {
+    const v = t.dataset.f === "no_charge" ? t.checked : t.dataset.f === "billed_hours" ? +t.value : t.value;
+    return (draftSave._p = draftSave({ lines: [{ id: +tr.dataset.line, [t.dataset.f]: v }] }));
+  }
+  if (t.id === "dfDisc" || t.id === "dfNote") draftSave._p = draftSave({ discount: +$("#dfDisc").value || 0, discount_note: $("#dfNote").value });
+});
+$("#draftBox").addEventListener("click", async (ev) => {
+  const t = ev.target;
+  if (t.id === "dfClose") { DRAFT = null; $("#draftBox").classList.add("hidden"); return; }
+  if (t.dataset.off) return draftSave({ remove_entries: [+t.dataset.off] });
+  if (t.dataset.offx) return draftSave({ remove_expenses: [+t.dataset.offx] });
+  if (t.id === "dfDiscard") {
+    if (!confirm("Discard this draft? Its time and expenses go back to unbilled, and any write-downs are lost.")) return;
+    try { await api(`/api/invoices/${DRAFT.id}`, { method: "DELETE" }); toast("Draft discarded"); } catch (err) { toast(err.message, 5000); }
+  } else if (t.id === "dfIssue") {
+    if (await draftSave._p === false) return;   // an edit still being saved, or refused
+    let override = null;
+    if (DRAFT.issues.mode === "block" && DRAFT.issues.count) {
+      override = prompt(`${DRAFT.issues.count} line problem(s) break this client's billing rules.\n\nTo issue the bill anyway, give a reason (kept in the audit trail):`);
+      if (!override?.trim()) return;
+    } else if (!confirm(`Issue this bill for ${money(DRAFT.total_cents)}? It gets its number and can't be edited after this.`)) return;
+    const id = DRAFT.id;
+    try { const r = await api(`/api/invoices/${id}/issue`, { method: "POST", body: { override } }); toast(`Invoice ${r.number} issued`, 4000); }
+    catch (err) { toast(err.message, 6000); return openDraft(id); }
+  } else return;
+  DRAFT = null; $("#draftBox").classList.add("hidden"); loadInvoices(); loadClients();
+});
+
+// ---------- expenses ----------
+let expenses = [], EXP_CODES = {};
+["#xClient", "#xUnbilled"].forEach((q) => $(q).addEventListener("change", loadExpenses));
+async function loadExpenses() {
+  const p = new URLSearchParams(); if ($("#xUnbilled").checked) p.set("unbilled", "true"); if ($("#xClient").value) p.set("client_id", $("#xClient").value);
+  const r = await api("/api/expenses?" + p); expenses = r.expenses; EXP_CODES = r.codes;
+  $("#xSummary").textContent = `${expenses.length} expense${expenses.length === 1 ? "" : "s"} · ${money(expenses.reduce((a, x) => a + x.amount_cents, 0))}`;
+  $("#xRows").innerHTML = expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td>${esc(x.client_name)}${x.matter_name ? `<div class="muted small">${esc(x.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(x.user_name || "—")}</div>` : ""}</td>
+    <td>${esc(x.description)} <span class="muted small">${esc(x.category)} (${esc(x.code)})</span>${x.invoice_number ? ` <span class="tag ${x.billed ? "" : "draft"}">${x.billed ? "#" + esc(x.invoice_number) : "on a draft bill"}</span>` : ""}${issueTags(x.issues)}</td>
+    <td class="num">${x.quantity === 1 ? "" : `${esc(x.quantity)} × ${money(x.unit_cents)}`}</td><td class="num">${money(x.amount_cents)}</td>
+    <td class="num">${x.invoice_id || !(x.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-xedit="${x.id}">Edit</button> <button class="linkbtn" data-xdel="${x.id}" aria-label="Delete">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No expenses here.</td></tr>`;
+}
+$("#xRows").addEventListener("click", async (ev) => {
+  const { xedit, xdel } = ev.target.dataset;
+  if (xedit) editExpense(expenses.find((x) => x.id == xedit));
+  if (xdel && confirm("Delete this expense?")) { try { await api("/api/expenses/" + xdel, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); } loadExpenses(); loadClients(); }
+});
+$("#xAdd").onclick = () => editExpense(null);
+function editExpense(x) {
+  const dlg = $("#expDlg"), f = $("#expForm");
+  $("#expTitle").textContent = x ? "Edit expense" : "Add expense";
+  f.client_id.innerHTML = clientOptions(x?.client_id || $("#xClient").value); fillMatters(f.matter_id, f.client_id.value, false, x?.matter_id || "");
+  f.client_id.onchange = () => fillMatters(f.matter_id, f.client_id.value);
+  f.code.innerHTML = Object.entries(EXP_CODES).map(([k, v]) => `<option value="${esc(k)}">${esc(v)} (${esc(k)})</option>`).join(""); f.code.value = x?.code || "E112";
+  f.expense_date.value = x?.expense_date || today(); f.description.value = x?.description || ""; f.quantity.value = x?.quantity ?? 1; f.unit.value = x ? (x.unit_cents / 100).toFixed(2) : "";
+  const total = () => { $("#expTotal").textContent = money(Math.round((+f.quantity.value || 0) * Math.round((+f.unit.value || 0) * 100))); };
+  f.quantity.oninput = f.unit.oninput = total; total();
+  dlg.onclose = async () => {
+    if (dlg.returnValue !== "ok") return;
+    const body = { client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, expense_date: f.expense_date.value, code: f.code.value, description: f.description.value, quantity: +f.quantity.value, unit: +f.unit.value };
+    try { savedMsg("Expense saved", await api(x ? "/api/expenses/" + x.id : "/api/expenses", { method: x ? "PUT" : "POST", body })); } catch (err) { toast(err.message, 5000); }
+    loadExpenses(); loadClients();
+  };
+  dlg.returnValue = ""; dlg.showModal();
+}
+
+// ---------- missed time ----------
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+let missed = [];
+async function loadMissedCount() {
+  if (!can("inbox")) return;
+  try { const r = await api("/api/missed?" + new URLSearchParams({ days: 7, tz: TZ }), { bg: true }); $("#missedTab").innerHTML = `Missed time${r.items.length ? ` <span class="badge">${r.items.length}</span>` : ""}`; } catch {}
+}
+$("#mDays").onchange = loadMissed;
+async function loadMissed() {
+  const r = await api("/api/missed?" + new URLSearchParams({ days: $("#mDays").value, tz: TZ })); missed = r.items;
+  $("#mSummary").textContent = missed.length ? `${missed.length} to check · about ${hrs(r.tenths)} hours` : "";
+  let day = "";
+  $("#mList").innerHTML = missed.map((g, i) => `${g.date !== day ? `<h4 class="mday">${new Date((day = g.date) + "T12:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h4>` : ""}
+    <div class="card missed" data-i="${i}"><div class="mhead"><strong>${esc(g.subject)}</strong><span class="muted small">to ${esc(g.to)}${g.count > 1 ? ` · ${g.count} emails` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged on this conversation` : ""}</span></div>
+      <div class="row"><select data-f="client" aria-label="Client">${clientOptions(g.client_id)}</select><select data-f="matter" aria-label="Matter"></select>
+        <label class="muted small">Hours <input data-f="hours" type="number" step="0.1" min="0.1" max="24" value="${hrs(g.tenths)}"></label></div>
+      <textarea data-f="narr" rows="2" aria-label="Narrative">${esc(g.narrative)}</textarea>
+      <div class="actions"><button class="ghost" data-a="skip">Not billable</button><button data-a="log">Log time</button></div></div>`).join("") || `<div class="card muted">Nothing missed. Every email you sent in this period is logged or marked not billable.</div>`;
+  $$(".missed").forEach((el) => fillMatters($('[data-f="matter"]', el), missed[el.dataset.i].client_id, false, missed[el.dataset.i].matter_id || ""));
+}
+$("#mList").addEventListener("change", (ev) => { if (ev.target.dataset.f === "client") fillMatters($('[data-f="matter"]', ev.target.closest(".missed")), ev.target.value); });
+$("#mList").addEventListener("click", async (ev) => {
+  const a = ev.target.dataset.a; if (!a) return;
+  const el = ev.target.closest(".missed"), g = missed[el.dataset.i], v = (k) => $(`[data-f="${k}"]`, el).value;
+  if (a === "log" && !v("client")) return toast("Pick a client first");
+  $$("button", el).forEach((b) => (b.disabled = true));
+  try {
+    if (a === "skip") await api("/api/missed/dismiss", { method: "POST", body: { email_ids: g.email_ids } });
+    else savedMsg(`Logged ${v("hours")}h`, await api("/api/missed/log", { method: "POST", body: { email_ids: g.email_ids, client_id: +v("client"), matter_id: +v("matter") || null, work_date: g.date, tenths: Math.round(+v("hours") * 10), narrative: v("narr") } }));
+    el.remove(); loadMissedCount(); loadClients(); if (!$(".missed")) loadMissed();
+  } catch (err) { toast(err.message, 5000); $$("button", el).forEach((b) => (b.disabled = false)); }
+});
+
+// ---------- Time tab views ----------
+let timeView = "time";
+function loadTimeTab() {
+  const allowed = { time: true, expenses: true, missed: can("inbox") };
+  if (!allowed[timeView]) timeView = "time";
+  $("#missedTab").classList.toggle("hidden", !can("inbox"));
+  $$("#timeViews button").forEach((b) => b.classList.toggle("on", b.dataset.view === timeView));
+  for (const v of Object.keys(allowed)) $("#view-" + v).classList.toggle("hidden", v !== timeView);
+  loadMissedCount();
+  return { time: loadEntries, expenses: loadExpenses, missed: loadMissed }[timeView]();
+}
+$("#timeViews").onclick = (ev) => { const v = ev.target.closest("button")?.dataset.view; if (v) { timeView = v; loadTimeTab().catch(() => {}); } };
+
+// ---------- timers (kept on the server; this only displays them) ----------
+let TIMERS = [], timersAt = 0;
+const clock = (sec) => `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, "0")}:${String(Math.floor(sec) % 60).padStart(2, "0")}`;
+const elapsed = (t) => t.seconds + (t.running ? (Date.now() - timersAt) / 1000 : 0);
+function tick() {
+  const r = TIMERS.find((t) => t.running);
+  $("#timerBtn").classList.toggle("running", !!r);
+  $("#timerText").textContent = r ? clock(elapsed(r)) : TIMERS.length ? `Timer (${TIMERS.length})` : "Timer";
+  $$("[data-clock]").forEach((el) => { const t = TIMERS.find((x) => x.id == el.dataset.clock); if (t) el.textContent = clock(elapsed(t)); });
+}
+setInterval(tick, 1000);
+async function loadTimers(render = true) {
+  if (!can("time.own")) return;
+  TIMERS = await api("/api/timers", { bg: true }); timersAt = Date.now(); tick(); if (render) renderTimers();
+}
+function renderTimers() {
+  $("#timerList").innerHTML = TIMERS.map((t) => `<div class="timer" data-id="${t.id}">
+    <div class="row"><span class="tclock ${t.running ? "on" : ""}" data-clock="${t.id}">${clock(elapsed(t))}</span>
+      <button class="ghost" data-t="${t.running ? "pause" : "start"}">${t.running ? "❚❚ Pause" : "▶ Resume"}</button><button class="linkbtn" data-t="discard">Discard</button></div>
+    ${t.running && elapsed(t) > 36000 ? '<div class="issue-line">⚠ Running for over 10 hours. Left on by mistake?</div>' : ""}
+    <div class="row"><select data-f="client" aria-label="Client">${clientOptions(t.client_id)}</select><select data-f="matter" aria-label="Matter"></select></div>
+    <textarea data-f="note" rows="2" placeholder="What are you working on?" aria-label="Narrative">${esc(t.note)}</textarea>
+    <div class="actions"><button data-t="save">Stop and log time</button></div></div>`).join("") || `<p class="muted">No timers. Start one now and choose the client when you're done; it keeps running if you close this window.</p>`;
+  $$(".timer").forEach((el) => { const t = TIMERS.find((x) => x.id == el.dataset.id); fillMatters($('[data-f="matter"]', el), t.client_id, false, t.matter_id || ""); });
+  tick();
+}
+$("#timerBtn").onclick = async () => { $("#timerDlg").showModal(); try { await loadTimers(); } catch (err) { toast(err.message, 5000); } };
+$("#timerNew").onclick = async () => { try { await timerKeep(); await api("/api/timers", { method: "POST", body: { work_date: today() } }); await loadTimers(); } catch (err) { toast(err.message, 5000); } };
+const timerVals = (el) => ({ client_id: +$('[data-f="client"]', el).value || null, matter_id: +$('[data-f="matter"]', el).value || null, note: $('[data-f="note"]', el).value });
+// save what's typed in every card before the list is redrawn
+async function timerKeep() {
+  for (const el of $$(".timer")) {
+    const t = TIMERS.find((x) => x.id == el.dataset.id), v = timerVals(el);
+    if (t && (v.client_id !== t.client_id || v.matter_id !== t.matter_id || v.note !== t.note)) await api("/api/timers/" + t.id, { method: "PATCH", body: v });
+  }
+}
+$("#timerDlg").addEventListener("close", async () => { try { await timerKeep(); await loadTimers(false); } catch {} });
+$("#timerList").addEventListener("change", (ev) => { if (ev.target.dataset.f === "client") fillMatters($('[data-f="matter"]', ev.target.closest(".timer")), ev.target.value); });
+$("#timerList").addEventListener("click", async (ev) => {
+  const a = ev.target.dataset.t; if (!a) return;
+  const el = ev.target.closest(".timer"), id = el.dataset.id, v = timerVals(el), t = TIMERS.find((x) => x.id == id);
+  try {
+    if (a === "discard") { if (!confirm("Discard this timer and its time?")) return; await api("/api/timers/" + id, { method: "DELETE" }); el.remove(); }
+    else if (a === "save") {
+      if (!v.client_id) return toast("Pick a client first");
+      if (!v.note.trim()) return toast("Say what you worked on");
+      const s = await api(`/api/timers/${id}/pause`, { method: "POST" });
+      const h = prompt(`${clock(s.seconds)} on the clock. Hours to log:`, hrs(s.tenths));
+      if (h === null) { await timerKeep(); return loadTimers(); }
+      const tenths = Math.round(parseFloat(h) * 10); if (!(tenths >= 1 && tenths <= 240)) { await timerKeep(); await loadTimers(); return toast("Enter hours such as 0.4"); }
+      savedMsg(`Logged ${hrs(tenths)}h`, await api(`/api/timers/${id}/save`, { method: "POST", body: { client_id: v.client_id, matter_id: v.matter_id, narrative: v.note, tenths } }));
+      el.remove(); loadClients(); if ($("#tab-time").classList.contains("active")) loadTimeTab();
+    } else await api(`/api/timers/${id}/${a}`, { method: "POST" });
+    await timerKeep(); await loadTimers();
+  } catch (err) { toast(err.message, 5000); }
 });
 
 // ---------- settings ----------
@@ -516,7 +771,7 @@ async function loadSettings() {
       </form>
     </div>
     ${can("inbox") ? `<div class="card" id="mbCard"><h2>My mailbox</h2>
-      <p class="small muted">PointOne reads your mailbox read-only and only you see its contents — administrators included.</p>
+      <p class="small muted">Briefhour reads your mailbox read-only and only you see its contents — administrators included.</p>
       <form id="mbForm" class="form-grid">
         <label>Sign-in</label><select name="auth"><option value="password">IMAP password / app password</option><option value="xoauth2_ms">Microsoft 365 / Outlook.com</option><option value="xoauth2_google">Google / Gmail</option></select>
         <label>Server</label><input name="host" placeholder="imap.example.com">
@@ -585,11 +840,11 @@ async function loadSettings() {
       <div id="tokNew"></div>
     </div>
     <div class="card" id="hookCard"><h2>Webhooks</h2>
-      <p class="small muted">PointOne POSTs signed JSON when time, invoices, clients or matters change, retrying for up to a day.
-        Verify <code>X-PointOne-Signature</code> (HMAC-SHA256 of <code>timestamp.body</code>).</p>
+      <p class="small muted">Briefhour POSTs signed JSON when time, invoices, clients or matters change, retrying for up to a day.
+        Verify <code>X-Briefhour-Signature</code> (HMAC-SHA256 of <code>timestamp.body</code>).</p>
       <div id="hookList"></div>
       <div class="inline-form" style="margin-top:8px">
-        <input id="hookUrl" placeholder="https://example.com/pointone-hook" style="flex:1;min-width:240px">
+        <input id="hookUrl" placeholder="https://example.com/briefhour-hook" style="flex:1;min-width:240px">
         <select id="hookEvents"><option value="*">All events</option><option value="time_entry.created time_entry.updated time_entry.deleted">Time entries</option>
           <option value="invoice.created invoice.voided">Invoices</option><option value="client.created client.updated matter.created matter.updated">Clients &amp; matters</option></select>
         <button class="ghost" id="hookAdd">Add webhook</button>
@@ -658,7 +913,7 @@ async function initCompliance() {
       const r = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pass }) });
       if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
       const blob = await r.blob(), a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="(.+)"/)?.[1] || "pointone-backup.p1bk";
+      a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="(.+)"/)?.[1] || "briefhour-backup.p1bk";
       a.click(); URL.revokeObjectURL(a.href); $("#bkPass").value = ""; toast("Backup downloaded — keep the passphrase safe");
     } catch (err) { toast(err.message, 5000); }
   };
@@ -756,7 +1011,7 @@ function initAccount(ms) {
     try { await api("/api/me/password", { method: "POST", body: { current: f.current.value, new: f.new.value } }); f.reset(); f.classList.add("hidden"); toast("Password changed; other devices were signed out"); }
     catch (err) { toast(err.message, 5000); }
   };
-  $("#meOut").onclick = async () => { if (confirm("Sign out of PointOne on every device, including this one?")) { await api("/api/me/sign-out-everywhere", { method: "POST" }); location.reload(); } };
+  $("#meOut").onclick = async () => { if (confirm("Sign out of Briefhour on every device, including this one?")) { await api("/api/me/sign-out-everywhere", { method: "POST" }); location.reload(); } };
   $("#signOutMe").onclick = async () => { await api("/api/logout", { method: "POST" }); location.reload(); };
   if (can("inbox")) initMailbox();
 }
@@ -808,13 +1063,13 @@ function renderOAuth(m, f) {
   $("#gBox").innerHTML = f.auth.value !== "xoauth2_google" || !g.allowed ? "" : g.connected && m.auth === "xoauth2_google" && sameAddr
     ? `<span class="ok-text">● Google account connected</span> <button class="ghost" id="gDisc">Disconnect</button>`
     : g.configured ? `<button id="gConn" class="google-btn">Sign in with Google</button>
-        <div class="small muted" style="margin-top:6px">Google will ask to allow full Gmail access — that's the only permission that covers IMAP. PointOne still opens folders read-only and never changes, sends or deletes mail.</div>`
+        <div class="small muted" style="margin-top:6px">Google will ask to allow full Gmail access — that's the only permission that covers IMAP. Briefhour still opens folders read-only and never changes, sends or deletes mail.</div>`
     : `<span class="warn-text">An administrator needs to set up Google sign-in first (Settings → Mail setup).</span>`;
   $("#gConn")?.addEventListener("click", async () => {
     try { await saveMailbox(f); const r = await api("/api/oauth/google/start", { method: "POST" }); location.assign(r.url); }
     catch (err) { toast(err.message, 6000); }
   });
-  $("#gDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Google account? PointOne's access is also revoked at Google.")) { await api("/api/oauth/google/disconnect", { method: "POST" }); initMailbox(); } });
+  $("#gDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Google account? Briefhour's access is also revoked at Google.")) { await api("/api/oauth/google/disconnect", { method: "POST" }); initMailbox(); } });
 }
 
 // ---------- users (admin) ----------
@@ -840,8 +1095,8 @@ async function initBranding() {
     <form id="brandForm" class="form-grid" style="margin-top:10px">
       ${txt("FIRM_NAME", 'maxlength="80"')}
       <label>${esc(F.BRAND_COLOR.label)}${src(F.BRAND_COLOR)}</label><div><div class="color-row">
-        <input type="color" id="brandSwatch" value="${esc(F.BRAND_COLOR.value || "#2563eb")}" aria-label="Pick a color">
-        <input name="BRAND_COLOR" value="${esc(F.BRAND_COLOR.value || "")}" placeholder="#2563eb" maxlength="7" style="max-width:120px">
+        <input type="color" id="brandSwatch" value="${esc(F.BRAND_COLOR.value || "#00463c")}" aria-label="Pick a color">
+        <input name="BRAND_COLOR" value="${esc(F.BRAND_COLOR.value || "")}" placeholder="#00463c" maxlength="7" style="max-width:120px">
         <button type="button" class="ghost" id="brandColorReset">Default</button></div>
         <div class="small muted">${esc(F.BRAND_COLOR.help)} It must be dark enough for white text on buttons.</div></div>
       ${txt("FIRM_ADDRESS")}${txt("FIRM_PHONE")}${txt("FIRM_EMAIL")}${txt("PAYMENT_TERMS")}${txt("LAW_FIRM_ID")}
@@ -904,7 +1159,7 @@ async function initMailSetup() {
       <div class="form-grid">${fs.map((f) => `<label>${esc(f.label)} ${src(f)}</label><div>${input(f)}<div class="small muted">${esc(f.help)}</div></div>`).join("")}
       ${key === "google" ? `<label>Redirect URI</label><div><code class="copyable">${esc(d.google_redirect_uri)}</code>
         <div class="small ${d.google_redirect_fixed ? "muted" : "warn-text"}">${d.google_redirect_fixed ? "Add this exact address to the Google client’s authorized redirect URIs."
-          : "Set the public address above first; until then this is guessed from how you opened PointOne."}</div></div>` : ""}
+          : "Set the public address above first; until then this is guessed from how you opened Briefhour."}</div></div>` : ""}
       <span></span><div><button>Save</button></div></div></form>`;
   };
   card.innerHTML = `<h2>Mail setup</h2>
@@ -1111,6 +1366,7 @@ function applyRole() {
   full.className = "uc-full"; full.textContent = `${ME.name} · ${ME.role_label}`;
   short.className = "uc-short"; short.textContent = (ME.timekeeper_id || ME.name.split(/\s+/).map((w) => w[0]).join("")).slice(0, 3).toUpperCase();
   chip.replaceChildren(full, short); chip.setAttribute("aria-label", `My account: ${ME.name}, ${ME.role_label}`); chip.classList.remove("hidden");
+  $("#timerBtn").classList.toggle("hidden", !can("time.own"));
   $("#tUser").classList.toggle("hidden", !can("time.view_all"));
   $("#clientForm").classList.toggle("hidden", !can("clients.manage"));
   $("#tCsv").classList.toggle("hidden", !can("export"));
@@ -1132,8 +1388,9 @@ async function boot() {
   await loadClients();
   await refreshStatus();
   if (can("time.view_all") || can("time.edit_all")) await loadTimekeepers();
+  loadTimers(false).catch(() => {});
   if (can("inbox")) { loadFolders(); await loadEmails(); }
-  else if ($("#tab-time").classList.contains("active")) loadEntries();
+  else if ($("#tab-time").classList.contains("active")) loadTimeTab();
 }
 setInterval(() => { if (ME && can("inbox") && $("#tab-inbox").classList.contains("active") && !document.hidden) { loadFolders(true); loadEmails(true); refreshStatus(true); } }, 60000);
 // CSP forbids inline handlers; delegate the few generic ones
@@ -1145,15 +1402,17 @@ document.addEventListener("click", (ev) => {
 });
 $("#tMoreExports").onclick = () => { showTab("settings"); setTimeout(() => $("#expCard")?.scrollIntoView({ behavior: "smooth" }), 400); };
 // ---------- firm branding (public: also on the sign-in page) ----------
+const BH_MARK = `<svg class="bh-mark" viewBox="14 2 74 96" aria-hidden="true"><path fill="currentColor" d="M20 6h13v88H20z"/><circle cx="56" cy="62" r="25.5" fill="none" stroke="currentColor" stroke-width="13"/><path fill="#ff6f59" d="M56 62V43A19 19 0 0 1 67.17 46.63Z"/></svg>`;
+function lum(h) { const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * f(parseInt(h.slice(1, 3), 16)) + 0.7152 * f(parseInt(h.slice(3, 5), 16)) + 0.0722 * f(parseInt(h.slice(5, 7), 16)); }
 function mixHex(a, b, t) {   // a→b by t
   const p = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const [x, y] = [p(a), p(b)];
   return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("");
 }
-function initials(name) { return (name || "").split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w[0] || "")).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || ".1"; }
+function initials(name) { return (name || "").split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w[0] || "")).slice(0, 2).map((w) => w[0].toUpperCase()).join(""); }
 function brandMarkup(b, cls) {
-  const name = b.name || "PointOne";
-  const logo = b.logo ? `<img class="${cls}" src="${esc(b.logo)}" alt="">` : `<span class="mark">${esc(b.name ? initials(b.name) : ".1")}</span>`;
+  const name = b.name || "Briefhour";
+  const logo = b.logo ? `<img class="${cls}" src="${esc(b.logo)}" alt="">` : b.name && initials(b.name) ? `<span class="mark">${esc(initials(b.name))}</span>` : BH_MARK;
   return { logo, name };
 }
 let BRAND = { name: null, color: null, logo: null };
@@ -1163,15 +1422,16 @@ function applyBranding(b) {
   if (b.color) {
     const dark = matchMedia("(prefers-color-scheme: dark)").matches;
     root.setProperty("--accent", dark ? mixHex(b.color, "#ffffff", 0.35) : b.color);
+    root.setProperty("--on-accent", lum(dark ? mixHex(b.color, "#ffffff", 0.35) : b.color) > 0.18 ? "#0c1a16" : "#ffffff");
     root.setProperty("--accent-soft", dark ? mixHex(b.color, "#1c2026", 0.78) : mixHex(b.color, "#ffffff", 0.88));
-  } else { root.removeProperty("--accent"); root.removeProperty("--accent-soft"); }
+  } else { root.removeProperty("--accent"); root.removeProperty("--on-accent"); root.removeProperty("--accent-soft"); }
   const h = brandMarkup(b, "brand-logo");
   $("#brand").innerHTML = `${h.logo}<span class="brand-name">${esc(h.name)}</span>`;
-  $("#brand").title = b.name ? `${b.name} · PointOne` : "PointOne";
+  $("#brand").title = b.name ? `${b.name} · Briefhour` : "Briefhour";
   const l = brandMarkup(b, "");
-  $("#loginBrand").innerHTML = b.logo ? `${l.logo}<h3>${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by PointOne</div>' : ""}`
-    : `<h3>${l.logo}${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by PointOne</div>' : ""}`;
-  document.title = b.name ? `${b.name} · PointOne` : "PointOne";
+  $("#loginBrand").innerHTML = b.logo ? `${l.logo}<h3>${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by Briefhour</div>' : ""}`
+    : `<h3>${l.logo}${esc(l.name)}</h3>${b.name ? '<div class="powered">Time &amp; billing by Briefhour</div>' : ""}`;
+  document.title = b.name ? `${b.name} · Briefhour` : "Briefhour";
 }
 fetch("/api/branding").then((r) => r.ok ? r.json() : null).then((b) => b && applyBranding(b)).catch(() => {});
 

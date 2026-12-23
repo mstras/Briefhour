@@ -56,6 +56,10 @@ def _load() -> bytes:
     return k
 
 
+# Part of every encrypted value ever stored. The app was called PointOne then; changing this would make them unreadable.
+_AAD = b"pointone"
+
+
 def key_bytes() -> bytes:
     return _load()
 
@@ -64,7 +68,7 @@ def enc(text: str | None) -> str | None:
     if text is None or text == "" or text.startswith(PREFIX):
         return text
     nonce = os.urandom(12)
-    ct = AESGCM(_load()).encrypt(nonce, text.encode(), b"pointone")
+    ct = AESGCM(_load()).encrypt(nonce, text.encode(), _AAD)
     return PREFIX + base64.b64encode(nonce + ct).decode()
 
 
@@ -73,7 +77,7 @@ def dec(value: str | None) -> str | None:
         return value
     try:
         raw = base64.b64decode(value[len(PREFIX):])
-        return AESGCM(_load()).decrypt(raw[:12], raw[12:], b"pointone").decode()
+        return AESGCM(_load()).decrypt(raw[:12], raw[12:], _AAD).decode()
     except Exception:
         log.error("decryption failed (wrong DATA_KEY?)")
         return "[unreadable: encrypted with a different key]"

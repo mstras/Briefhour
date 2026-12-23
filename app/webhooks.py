@@ -1,7 +1,7 @@
 """Outgoing webhooks: signed JSON events, queued in SQLite and retried with backoff.
 
 Signature header (verify on the receiving side):
-    X-PointOne-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
+    X-Briefhour-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 Reject anything older than a few minutes and compare in constant time.
 """
 import datetime as dt
@@ -19,7 +19,7 @@ import uuid
 from . import crypto, db
 
 log = logging.getLogger("webhooks")
-EVENTS = ["client.created", "client.updated", "matter.created", "matter.updated",
+EVENTS = ["expense.created", "expense.updated", "expense.deleted", "client.created", "client.updated", "matter.created", "matter.updated",
           "time_entry.created", "time_entry.updated", "time_entry.deleted",
           "invoice.created", "invoice.voided", "ping"]
 MAX_ATTEMPTS = 8
@@ -59,10 +59,13 @@ def sign(secret: str, body: str, ts: int | None = None) -> str:
 
 
 def _deliver(d: dict, hook: dict) -> None:
+    sig = sign(hook["secret"], d["payload"])
     req = urllib.request.Request(hook["url"], data=d["payload"].encode(), method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": "PointOne-Webhooks/1",
-        "X-PointOne-Event": d["event"], "X-PointOne-Delivery": d["event_id"],
-        "X-PointOne-Signature": sign(hook["secret"], d["payload"])})
+        "Content-Type": "application/json", "User-Agent": "Briefhour-Webhooks/1",
+        "X-Briefhour-Event": d["event"], "X-Briefhour-Delivery": d["event_id"],
+        "X-Briefhour-Signature": sig,
+        # the old header names, so receivers set up under the name PointOne keep working
+        "X-PointOne-Event": d["event"], "X-PointOne-Delivery": d["event_id"], "X-PointOne-Signature": sig})
     code, err = None, None
     try:
         with urllib.request.urlopen(req, timeout=15) as r:

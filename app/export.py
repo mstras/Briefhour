@@ -10,7 +10,7 @@ import zipfile
 
 from . import billing, db, services
 
-ENTITIES = ["clients", "matters", "time_entries", "invoices", "invoice_lines", "rules"]
+ENTITIES = ["clients", "matters", "time_entries", "expenses", "invoices", "invoice_lines", "rules"]
 VERSION = (open(os.path.join(os.path.dirname(__file__), "..", "VERSION")).read().strip()
            if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "VERSION")) else "dev")
 
@@ -28,9 +28,9 @@ def _entries_where(f: dict) -> tuple[str, list]:
     if f.get("end"):
         where.append("t.work_date<=?"); args.append(f["end"])
     if f.get("billed") == "unbilled":
-        where.append("t.invoice_id IS NULL")
+        where.append("(i.id IS NULL OR i.status='draft')")
     elif f.get("billed") == "billed":
-        where.append("t.invoice_id IS NOT NULL")
+        where.append("i.status='issued'")
     if f.get("invoice_id"):
         where.append("t.invoice_id=?"); args.append(int(f["invoice_id"]))
     if f.get("updated_since"):
@@ -49,8 +49,12 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
     if entity == "time_entries":
         w, a = _entries_where(f)
         return [services.entry_out(t) for t in db.query(f"{services.ENTRY_SQL}{w} ORDER BY t.work_date, t.id", a)]
+    if entity == "expenses":
+        w, a = _entries_where(f)
+        w = w.replace("t.work_date", "x.expense_date").replace("t.", "x.")
+        return [services.expense_out(x) for x in db.query(f"{services.EXPENSE_SQL}{w} ORDER BY x.expense_date, x.id", a)]
     if entity == "invoices":
-        where, a = [], []
+        where, a = ["i.status!='draft'"], []
         if f.get("client_id"):
             where.append("i.client_id=?"); a.append(int(f["client_id"]))
         if f.get("start"):
@@ -63,9 +67,18 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
         out = []  # from each bill's issued snapshot, so lines match what the client received
         for inv in dataset("invoices", f):
             full = services.get_invoice(inv["id"], lines=True)
+            head = {"invoice_number": inv["number"], "invoice_uid": inv["uid"], "invoice_status": inv["status"]}
             for r in full["lines"]:
-                out.append({"invoice_number": inv["number"], "invoice_uid": inv["uid"], "invoice_status": inv["status"],
-                            **r})
+                out.append({"line_type": "fee", **r, **head})
+            for x in full["expenses"]:
+                out.append({**head, "line_type": "expense", "work_date": x["expense_date"], "narrative": x["description"],
+                            "expense_code": x["code"], "quantity": x["quantity"], "rate_cents": x["unit_cents"], "rate": x["unit"],
+                            **{k: x[k] for k in ("uid", "client_id", "client_name", "client_code", "matter_id", "matter_name", "matter_number",
+                                                 "amount_cents", "amount", "currency")}})
+            if inv["discount_cents"]:   # so the lines always add up to the invoice total
+                out.append({**head, "line_type": "discount", "work_date": inv["issued_date"], "narrative": inv["discount_note"] or "Courtesy discount",
+                            "client_id": inv["client_id"], "client_name": inv["client_name"], "client_code": inv["client_code"],
+                            "amount_cents": -inv["discount_cents"], "amount": f"-{inv['discount']}", "currency": inv["currency"]})
         return out
     if entity == "rules":
         return [{"id": r["id"], "uid": r["uid"], "pattern": r["pattern"], "client_id": r["client_id"],
@@ -78,7 +91,7 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
 
 def _meta() -> dict:
     f = billing.firm()
-    return {"format": "pointone-export", "schema_version": 1, "app_version": VERSION,
+    return {"format": "briefhour-export", "schema_version": 1, "app_version": VERSION,
             "exported_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "currency": services.currency(),
             "firm": {k: f[k] for k in ("name", "address", "email", "phone", "law_firm_id")},
@@ -121,7 +134,7 @@ def safe_cell(v):
 def to_csv(rows: list[dict], columns: list[str] | None = None, headers: list[str] | None = None,
            delimiter: str = ",", safe: bool = True) -> str:
     flat = [flatten(r) for r in rows]
-    cols = columns or (list(flat[0].keys()) if flat else [])
+    cols = columns or list(dict.fromkeys(k for r in flat for k in r))   # rows of one export can differ (fees, expenses)
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=delimiter, lineterminator="\r\n")
     w.writerow(headers or cols)
@@ -144,7 +157,7 @@ def to_xlsx(f: dict | None = None, entities: list[str] | None = None) -> bytes:
     ws = wb.create_sheet("About")
     meta = _meta()
     for k, v in [("Exported", meta["exported_at"]), ("Firm", meta["firm"]["name"]), ("Currency", meta["currency"]),
-                 ("PointOne", meta["app_version"]), ("Filters", json.dumps({k: v for k, v in (f or {}).items() if v}))]:
+                 ("Briefhour", meta["app_version"]), ("Filters", json.dumps({k: v for k, v in (f or {}).items() if v}))]:
         ws.append([k, v])
     ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 14, 60
     for e in entities or ENTITIES:
@@ -153,7 +166,7 @@ def to_xlsx(f: dict | None = None, entities: list[str] | None = None) -> bytes:
         if not rows:
             ws.append(["(no rows)"])
             continue
-        cols = list(rows[0].keys())
+        cols = list(dict.fromkeys(k for r in rows for k in r))
         ws.append(cols)
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF")
@@ -191,7 +204,7 @@ def to_zip(f: dict | None = None) -> bytes:
     """Everything another system (or a lawyer switching tools) needs, in one file."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("pointone.json", to_json(f))
+        z.writestr("briefhour.json", to_json(f))
         for e in ENTITIES:
             z.writestr(f"csv/{e}.csv", to_csv(dataset(e, f)))
         invs = dataset("invoices", f)
@@ -206,8 +219,8 @@ def to_zip(f: dict | None = None) -> bytes:
                           "sent_at, status, matter_id FROM emails WHERE client_id=? ORDER BY sent_at", (int(f["client_id"]),))
             z.writestr("csv/emails.csv", to_csv(em))
         z.writestr("README.txt", (
-            "PointOne export\n\n"
-            "pointone.json      every record, nested, schema_version 1 (same shapes as the REST API)\n"
+            "Briefhour export\n\n"
+            "briefhour.json      every record, nested, schema_version 1 (same shapes as the REST API)\n"
             "csv/*.csv          one file per entity, UTF-8 with BOM, nested fields flattened with dots\n"
             "ledes/*.txt        LEDES 1998B, one file per invoice\n"
             "invoices/*.html    printable invoices\n\n"

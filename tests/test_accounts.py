@@ -13,11 +13,20 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app import accounts, db, imap_sync, security, audit, crypto
 
+
+def _bill(c, body):
+    """Draft, then issue, as the invoice screen does."""
+    r = c.post("/api/invoices", json=body)
+    if r.status_code == 200:
+        assert c.post(f"/api/invoices/{r.json()['id']}/issue", json={}).status_code == 200
+    return r
+
+
 ADMIN_PW = "first admin passphrase"
 
 
 def client():
-    return TestClient(app, base_url="http://pointone.test")
+    return TestClient(app, base_url="http://briefhour.test")
 
 
 def login(c, email, pw, code=None):
@@ -130,7 +139,7 @@ with client() as admin:
     # 7. per-timekeeper rates, invoice and LEDES
     rates = {e["id"]: e["rate_cents"] for e in bill.get("/api/entries").json()}
     assert rates[t_bob] == 40000 and rates[t_pat] == 15000, rates
-    inv = bill.post("/api/invoices", json={"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
+    inv = _bill(bill, {"client_id": cid, "start": "2026-12-01", "end": "2026-12-31"}).json()["id"]
     html = bill.get(f"/invoices/{inv}.html").text
     assert "Timekeeper summary" in html and "Pat Kim" in html and "Bob Lee" in html
     led = bill.get(f"/invoices/{inv}.ledes").text.strip().split("\r\n")[2:]
@@ -223,7 +232,7 @@ sys.path.insert(0, {ROOT!r})
 from fastapi.testclient import TestClient
 from app.main import app
 from app import db, crypto
-with TestClient(app, base_url="http://pointone.test") as c:
+with TestClient(app, base_url="http://briefhour.test") as c:
     r = c.post("/api/login", json={{"password": "old single passphrase"}})   # email optional for the single migrated user
     assert r.status_code == 200, r.text
     me = c.get("/api/me").json(); assert me["email"] == "solo@firm.com" and me["role"] == "admin", me

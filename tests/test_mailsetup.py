@@ -21,7 +21,7 @@ G_ID = "1234-abc.apps.googleusercontent.com"
 
 
 def client():
-    return TestClient(app, base_url="http://pointone.test")
+    return TestClient(app, base_url="http://briefhour.test")
 
 
 def login(c, email, pw):

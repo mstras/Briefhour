@@ -1,7 +1,7 @@
 """Google / Gmail sign-in for IMAP (SASL XOAUTH2) using the OAuth2 authorization-code flow with PKCE.
 One sign-in per user mailbox; refresh tokens are stored encrypted on that mailbox.
 
-Google's device-code flow does not allow Gmail scopes, so this uses a browser redirect back to PointOne:
+Google's device-code flow does not allow Gmail scopes, so this uses a browser redirect back to Briefhour:
   /api/oauth/google/start  → Google consent screen → /api/oauth/google/callback (same signed-in user only)
 
 Setup (once per firm): in Google Cloud, create a project, enable the Gmail API, configure the OAuth consent screen as
@@ -132,7 +132,7 @@ def finish(state: str, code: str, user_id: int) -> dict:
     if not flow or flow["exp"] < time.time():
         raise RuntimeError("This Google sign-in link has expired or was already used. Start again from My account.")
     if flow["user_id"] != user_id:
-        raise RuntimeError("This Google sign-in was started by a different PointOne user.")
+        raise RuntimeError("This Google sign-in was started by a different Briefhour user.")
     mb = db.query("SELECT * FROM mailboxes WHERE id=? AND user_id=?", (flow["mailbox_id"], user_id), one=True)
     if not is_google(mb):
         raise RuntimeError("Your mailbox is no longer set to Google sign-in.")
@@ -144,7 +144,7 @@ def finish(state: str, code: str, user_id: int) -> dict:
     if MAIL_SCOPE not in granted:
         _revoke(t.get("refresh_token") or t["access_token"])
         raise RuntimeError("Google sign-in didn't include mail access. Start again and tick \"Read, compose, send and "
-                           "permanently delete all your email from Gmail\" — PointOne still only reads, read-only.")
+                           "permanently delete all your email from Gmail\" — Briefhour still only reads, read-only.")
     c = _claims(t.get("id_token") or "")
     email = (c.get("email") or "").strip().lower()
     if not email or not c.get("email_verified"):
@@ -156,7 +156,7 @@ def finish(state: str, code: str, user_id: int) -> dict:
         raise RuntimeError(f"You signed in to Google as {email}, but this mailbox is {want}. "
                            "Sign in with the matching account, or change the mailbox address first.")
     if not t.get("refresh_token"):
-        raise RuntimeError("Google didn't return a long-lived sign-in. Remove PointOne from your Google account's "
+        raise RuntimeError("Google didn't return a long-lived sign-in. Remove Briefhour from your Google account's "
                            "third-party access and try again.")
     _save(mb["id"], t)
     if not want:

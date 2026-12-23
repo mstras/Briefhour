@@ -64,4 +64,4 @@ def public() -> dict:
     return {"name": config.get("FIRM_NAME") if config.source("FIRM_NAME") != "default" else None,
             "color": config.get("BRAND_COLOR") or None,
             "logo": f"/api/branding/logo?v={ver}" if ver else None,
-            "product": "PointOne"}
+            "product": "Briefhour"}

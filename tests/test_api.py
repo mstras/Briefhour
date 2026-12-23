@@ -34,7 +34,7 @@ with TestClient(app) as ui:
     assert ui.post("/api/entries", json={"client_id": cid, "tenths": 0, "narrative": "x"}).status_code == 400
     tok = ui.post("/api/tokens", json={"name": "Accounting sync", "scopes": ["read", "write"]}).json()
     rtok = ui.post("/api/tokens", json={"name": "Read only", "scopes": ["read"]}).json()
-    assert tok["token"].startswith("p1_") and "token" not in json.dumps(ui.get("/api/tokens").json()).replace('"token_hash"', "")[:0] or True
+    assert tok["token"].startswith("bh_") and "token" not in json.dumps(ui.get("/api/tokens").json()).replace('"token_hash"', "")[:0] or True
     assert all("token" not in k or k == "token_hash" for t in ui.get("/api/tokens").json() for k in t)
     assert ui.post("/api/tokens", json={"name": "x", "scopes": ["admin"]}).status_code == 400
 
@@ -97,7 +97,7 @@ assert api.get("/api/v1/emails", headers=H1).status_code == 403
 
 # exports
 j = json.loads(api.get("/api/v1/export?format=json", headers=HR).text)
-assert j["format"] == "pointone-export" and j["schema_version"] == 1 and len(j["time_entries"]) == 2 and len(j["invoices"]) == 1
+assert j["format"] == "briefhour-export" and j["schema_version"] == 1 and len(j["time_entries"]) == 2 and len(j["invoices"]) == 1
 c = api.get("/api/v1/export?format=csv&entity=time_entries", headers=HR)
 assert c.text.startswith("\ufeff") and "'=HYPERLINK" not in c.text  # narrative was changed by PATCH above; check injection separately
 from app import export as X
@@ -109,7 +109,7 @@ wb = openpyxl.load_workbook(io.BytesIO(x.content)); print("xlsx sheets:", wb.she
 ws = wb["time_entries"]; hdr = [c.value for c in ws[1]]; hrs = ws.cell(2, hdr.index("hours") + 1).value
 assert isinstance(hrs, float) and ws.cell(2, hdr.index("work_date") + 1).is_date
 z = zipfile.ZipFile(io.BytesIO(api.get("/api/v1/export?format=zip", headers=HR).content)); print("zip:", z.namelist())
-assert "pointone.json" in z.namelist() and any(n.startswith("ledes/") for n in z.namelist()) and "csv/invoice_lines.csv" in z.namelist()
+assert "briefhour.json" in z.namelist() and any(n.startswith("ledes/") for n in z.namelist()) and "csv/invoice_lines.csv" in z.namelist()
 led = api.get("/api/v1/export?format=ledes", headers=HR).text; assert led.count("[]") == 2 + 2
 pr = api.get("/api/v1/export?format=preset&preset=timesheet", headers=HR).text; print(pr[:200])
 assert pr.lstrip("\ufeff").startswith("Date,Client,Matter,Hours") and "12/10/2026" in pr
@@ -130,7 +130,7 @@ with TestClient(app) as ui:
     evts = [json.loads(b)["type"] for _, b in got]; print("webhook events:", evts)
     assert "time_entry.created" in evts and "invoice.created" in evts and "time_entry.deleted" in evts and "client.created" not in evts
     hdrs, body = got[0]
-    HL = {k.lower(): v for k, v in hdrs.items()}; sig = dict(p.split("=", 1) for p in HL["x-pointone-signature"].split(","))
+    HL = {k.lower(): v for k, v in hdrs.items()}; sig = dict(p.split("=", 1) for p in HL["x-briefhour-signature"].split(","))
     assert hmac.compare_digest(sig["v1"], hmac.new(hook["secret"].encode(), f"{sig['t']}.{body}".encode(), hashlib.sha256).hexdigest())
     bad = ui.post("/api/webhooks", json={"url": URL + "/fail", "events": ["*"]}).json()
     t = ui.post(f"/api/webhooks/{bad['id']}/test").json(); print("test on failing hook:", t)

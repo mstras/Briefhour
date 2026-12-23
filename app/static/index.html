@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PointOne</title>
+<title>Briefhour</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand" id="brand" title="PointOne"><span class="mark">.1</span><span class="brand-name">PointOne</span></div>
+  <div class="brand" id="brand" title="Briefhour"><svg class="bh-mark" viewBox="14 2 74 96" aria-hidden="true"><path fill="currentColor" d="M20 6h13v88H20z"/><circle cx="56" cy="62" r="25.5" fill="none" stroke="currentColor" stroke-width="13"/><path fill="#ff6f59" d="M56 62V43A19 19 0 0 1 67.17 46.63Z"/></svg><span class="brand-name">Briefhour</span></div>
   <nav>
     <button data-tab="inbox" class="active">Inbox</button>
     <button data-tab="time">Time</button>
@@ -17,6 +18,7 @@
     <button data-tab="settings">Settings</button>
   </nav>
   <div class="top-right">
+    <button id="timerBtn" class="ghost timer-btn hidden" title="Timers"><span class="tdot"></span><span id="timerText">Timer</span></button>
     <button id="aiBadge" class="ai-badge off" title="AI data policy">AI off</button>
     <button id="userChip" class="ghost user-chip hidden" title="My account"></button>
     <span id="syncStatus" class="muted small"></span><button id="syncBtn" class="ghost">Sync</button>
@@ -48,6 +50,29 @@
 
 <!-- TIME -->
 <section id="tab-time" class="tab">
+  <div class="seg" id="timeViews" role="tablist">
+    <button data-view="time" class="on">Time entries</button>
+    <button data-view="expenses">Expenses</button>
+    <button data-view="missed" id="missedTab">Missed time</button>
+  </div>
+  <div id="view-expenses" class="hidden">
+    <div class="toolbar">
+      <select id="xClient"><option value="">All clients</option></select>
+      <label><input type="checkbox" id="xUnbilled" checked> Unbilled only</label>
+      <button id="xAdd">+ Add expense</button>
+    </div>
+    <div id="xSummary" class="summary"></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Description</th><th class="num">Qty × unit</th><th class="num">Amount</th><th></th></tr></thead><tbody id="xRows"></tbody></table></div>
+  </div>
+  <div id="view-missed" class="hidden">
+    <div class="toolbar">
+      <select id="mDays" aria-label="Period"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
+      <span id="mSummary" class="muted"></span>
+    </div>
+    <p class="muted small">Email you sent to people outside the firm with no time logged, grouped by conversation and day. Time is estimated from length: check it before logging. Only you can see this list.</p>
+    <div id="mList"></div>
+  </div>
+  <div id="view-time">
   <div class="toolbar">
     <select id="tClient"><option value="">All clients</option></select>
     <select id="tUser" class="hidden"><option value="">Everyone</option></select>
@@ -62,6 +87,7 @@
   <div id="tReviewOut" class="card review hidden"></div>
   <table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Narrative</th><th class="num">Hrs</th><th class="num">Amount</th><th></th></tr></thead>
     <tbody id="tRows"></tbody></table>
+  </div>
 </section>
 
 <!-- CLIENTS -->
@@ -84,8 +110,10 @@
     <select name="client_id" id="iClient" required></select>
     <select name="matter_id" id="iMatter"><option value="">All matters</option></select>
     <input type="date" name="start" required> <input type="date" name="end" required>
-    <button>Create from unbilled time</button>
+    <button>Create draft</button>
+    <span class="muted small">Gathers unbilled time and expenses. Nothing is final until you issue it.</span>
   </form>
+  <div id="draftBox" class="card hidden"></div>
   <table class="grid"><thead><tr><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th></th></tr></thead>
     <tbody id="invRows"></tbody></table>
 </section>
@@ -114,7 +142,7 @@
   <div class="policy">
     <h3>AI data policy</h3>
     <div id="aiDlgStatus"></div>
-    <p><strong>Client email and billing records are privileged and confidential.</strong> PointOne only sends data to an AI model
+    <p><strong>Client email and billing records are privileged and confidential.</strong> Briefhour only sends data to an AI model
     that you configure, and only when you press an AI button.</p>
     <p>Only use:</p>
     <ul>
@@ -125,7 +153,7 @@
     Free and paid tiers of the same vendor often have different terms.</p>
     <p class="muted small">Before enabling a provider, read its current data-use terms, sign its data processing addendum where offered,
     and confirm it satisfies your professional-responsibility obligations (confidentiality, competence, client consent where required).
-    Set <code>AI_POLICY_ACK=no-training-confirmed</code> only after you have done this. PointOne logs each AI call (feature, provider, size), never its content.
+    Set <code>AI_POLICY_ACK=no-training-confirmed</code> only after you have done this. Briefhour logs each AI call (feature, provider, size), never its content.
     AI output is a draft: the attorney reviews every entry before it is saved or billed.</p>
     <div class="actions"><button data-close-dialog>Close</button></div>
   </div>
@@ -151,10 +179,63 @@
   </form>
 </dialog>
 
+<!-- expense editor -->
+<dialog id="expDlg">
+  <form method="dialog" id="expForm">
+    <h3 id="expTitle">Expense</h3>
+    <label>Client <select name="client_id" required></select></label>
+    <label>Matter <select name="matter_id"></select></label>
+    <div class="row">
+      <label>Date <input type="date" name="expense_date" required></label>
+      <label>Type <select name="code" required></select></label>
+    </div>
+    <label>Description <input name="description" maxlength="500" placeholder="Filing fee, motion to dismiss" required></label>
+    <div class="row">
+      <label>Quantity <input type="number" name="quantity" step="0.01" min="0.01" value="1" required></label>
+      <label>Price each ($) <input type="number" name="unit" step="0.01" min="0.01" required></label>
+      <label>Total <output id="expTotal">$0.00</output></label>
+    </div>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok">Save</button></div>
+  </form>
+</dialog>
+
+<!-- timers -->
+<dialog id="timerDlg">
+  <div class="dlg-head"><h3>Timers</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <button id="timerNew">▶ Start a timer</button>
+  <div id="timerList"></div>
+</dialog>
+
+<!-- client billing rules -->
+<dialog id="rulesDlg">
+  <form method="dialog" id="rulesForm">
+    <h3 id="rulesTitle">Billing rules</h3>
+    <p class="muted small">From the client's outside counsel guidelines. Leave a limit blank to skip it. Checked on your server without AI.</p>
+    <div class="row">
+      <label>Most hours in one entry <input type="number" name="max_h_entry" step="0.1" min="0.1" max="24"></label>
+      <label>Most hours a day, per person <input type="number" name="max_h_day" step="0.1" min="0.1" max="24"></label>
+    </div>
+    <div class="row">
+      <label>Highest rate ($/hr) <input type="number" name="max_rate" step="0.01" min="1"></label>
+      <label>Oldest work accepted (days) <input type="number" name="max_age_days" min="1" max="3650"></label>
+      <label>Fewest words <input type="number" name="min_words" min="1" max="50"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="no_block_billing"> No block billing (several tasks in one entry)</label>
+    <label class="check"><input type="checkbox" name="no_vague"> No vague narratives ("attention to file")</label>
+    <label class="check"><input type="checkbox" name="require_task_code"> Task code required</label>
+    <label class="check"><input type="checkbox" name="require_activity_code"> Activity code required</label>
+    <label>Words or phrases not accepted, separated by commas <input name="banned" placeholder="training, administrative"></label>
+    <label>Expenses not paid, by code <input name="excluded_expenses" placeholder="E101, E111"></label>
+    <label>If a bill breaks a rule <select name="mode"><option value="warn">Show a warning</option><option value="block">Stop it from being issued without a reason</option></select></label>
+    <label>Notes <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+    <div class="actions"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok">Save rules</button></div>
+  </form>
+</dialog>
+
 <!-- login -->
 <div id="login" class="overlay hidden">
   <form id="loginForm" class="card">
-    <div id="loginBrand" class="login-brand"><h3><span class="mark">.1</span>PointOne</h3></div>
+    <div id="loginBrand" class="login-brand"><h3><svg class="bh-mark" viewBox="14 2 74 96" aria-hidden="true"><path fill="currentColor" d="M20 6h13v88H20z"/><circle cx="56" cy="62" r="25.5" fill="none" stroke="currentColor" stroke-width="13"/><path fill="#ff6f59" d="M56 62V43A19 19 0 0 1 67.17 46.63Z"/></svg>Briefhour</h3></div>
     <input type="email" name="email" placeholder="Email" autocomplete="username" required>
     <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
     <button>Sign in</button>

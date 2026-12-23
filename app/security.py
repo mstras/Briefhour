@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import audit, crypto, db
 
-WEAK_PASSWORDS = {"", "change-me", "changeme", "password", "admin", "pointone", "secret", "123456", "12345678"}
+WEAK_PASSWORDS = {"", "change-me", "changeme", "password", "admin", "briefhour", "pointone", "secret", "123456", "12345678"}
 
 
 def env_int(name: str, default: int) -> int:
@@ -156,7 +156,7 @@ def checklist() -> list[dict]:
     add("secret_key", e("SECRET_KEY") and e("SECRET_KEY") != "generate-with-openssl-rand-hex-32", "Persistent session key",
         "SECRET_KEY keeps sessions valid across restarts and must be secret.")
     add("https", e("COOKIE_SECURE", "1") == "1", "HTTPS-only cookies",
-        "COOKIE_SECURE=1: the session cookie is never sent over plain HTTP. Serve PointOne only over TLS.", "critical")
+        "COOKIE_SECURE=1: the session cookie is never sent over plain HTTP. Serve Briefhour only over TLS.", "critical")
     crypto.key_bytes()
     add("data_key", crypto.key_source in ("file", "env"), "Encryption key kept apart from the data",
         "Email bodies, dictation and secrets are encrypted with AES-256-GCM. "
@@ -173,7 +173,7 @@ def checklist() -> list[dict]:
         pu = config.get("PUBLIC_URL")
         add("google_redirect", pu.startswith("https://"), "Google sign-in returns to a fixed HTTPS address",
             f"Google sends users back to {pu.rstrip('/')}/api/oauth/google/callback." if pu.startswith("https://") else
-            "Set PointOne's public https:// address in Settings → Mail setup so Google's redirect can't be steered by request headers.")
+            "Set Briefhour's public https:// address in Settings → Mail setup so Google's redirect can't be steered by request headers.")
     v = audit.verify()
     add("audit", v["ok"], "Audit trail intact", f"{v['checked']} entries verified." if v["ok"] else
         f"Chain broken at entry {v.get('broken_at')}: {v.get('reason')}. Investigate (ABA Formal Op. 483).", "critical")
@@ -192,7 +192,7 @@ def checklist() -> list[dict]:
 
 # ---------------------------------------------------------------- encrypted backups
 
-MAGIC = b"P1BK1"
+MAGIC = b"P1BK1"   # unchanged since the app was called PointOne, so older backups still restore
 
 
 def _kdf(passphrase: str, salt: bytes) -> bytes:
@@ -203,7 +203,7 @@ def make_backup(passphrase: str) -> bytes:
     if len(passphrase) < 12:
         raise ValueError("use a passphrase of at least 12 characters")
     with tempfile.TemporaryDirectory() as tmp:
-        snap = os.path.join(tmp, "pointone.db")
+        snap = os.path.join(tmp, "briefhour.db")
         src = sqlite3.connect(db.DB_PATH)
         dst = sqlite3.connect(snap)
         src.backup(dst)  # consistent online snapshot
@@ -211,7 +211,7 @@ def make_backup(passphrase: str) -> bytes:
         dst.close()
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(snap, "pointone.db")
+            z.write(snap, "briefhour.db")
             z.writestr("data.key", base64.b64encode(crypto.key_bytes()).decode())
             z.writestr("manifest.json", json.dumps({
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -224,7 +224,7 @@ def make_backup(passphrase: str) -> bytes:
 
 def open_backup(blob: bytes, passphrase: str) -> zipfile.ZipFile:
     if not blob.startswith(MAGIC):
-        raise ValueError("not a PointOne backup")
+        raise ValueError("not a Briefhour backup")
     salt, nonce, ct = blob[5:21], blob[21:33], blob[33:]
     try:
         data = AESGCM(_kdf(passphrase, salt)).decrypt(nonce, ct, MAGIC)
@@ -237,12 +237,12 @@ def _cli():
     import getpass
     import sys
     if len(sys.argv) != 4 or sys.argv[1] != "restore":
-        print("usage: python -m app.security restore <backup.p1bk> <target-dir>")
+        print("usage: python -m app.security restore <backup file> <target-dir>")
         sys.exit(2)
     z = open_backup(open(sys.argv[2], "rb").read(), getpass.getpass("Backup passphrase: "))
     os.makedirs(os.path.join(sys.argv[3], "keys"), exist_ok=True)
-    with open(os.path.join(sys.argv[3], "pointone.db"), "wb") as f:
-        f.write(z.read("pointone.db"))
+    with open(os.path.join(sys.argv[3], "briefhour.db"), "wb") as f:
+        f.write(z.read(next(n for n in ("briefhour.db", "pointone.db") if n in z.namelist())))
     key_path = os.path.join(sys.argv[3], "keys", "data.key")
     fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
