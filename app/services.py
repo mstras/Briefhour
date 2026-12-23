@@ -1,6 +1,7 @@
 """Shared write operations and the public (API / export) representation of each record.
 Both the web UI and REST API go through here so webhooks fire the same way for both."""
 import datetime as dt
+import json
 import os
 
 from . import audit, bill_rules, billing, crypto, db, webhooks
@@ -67,13 +68,14 @@ def matter_out(m: dict) -> dict:
     return {"id": m["id"], "uid": m["uid"], "client_id": m["client_id"], "client_uid": m.get("client_uid"),
             "client_name": m.get("client_name"), "name": m["name"], "number": m["number"],
             "client_matter_id": m["client_matter_id"], "rate_cents": m["rate_cents"], "rate": _money(m["rate_cents"]),
+            "flat_fee": bool(m["flat_fee"]), "split": [{"client_id": s["client_id"], "percent": s["bp"] / 100} for s in json.loads(m["split"] or "[]")],
             "active": bool(m["active"]), "created_at": iso(m["created_at"]), "updated_at": m["updated_at"]}
 
 
 MATTER_SQL = ("SELECT m.*, c.uid client_uid, c.name client_name FROM matters m JOIN clients c ON c.id=m.client_id")
 
 ENTRY_SQL = ("SELECT t.*, c.uid client_uid, c.name client_name, c.code client_code, m.uid matter_uid, m.name matter_name, "
-             "m.number matter_number, m.client_matter_id, i.uid invoice_uid, i.number invoice_number, i.status invoice_status, "
+             "m.number matter_number, m.client_matter_id, m.flat_fee, i.uid invoice_uid, i.number invoice_number, i.status invoice_status, "
              "e.subject email_subject, e.message_id email_message_id, e.folder email_folder, e.from_addr email_from, "
              "e.sent_at email_sent_at, u.uid user_uid, u.name tk_name, u.email tk_email, u.timekeeper_id tk_id, "
              "u.timekeeper_class tk_class "
@@ -98,6 +100,7 @@ def entry_out(t: dict) -> dict:
         "billed": t["invoice_id"] is not None and t.get("invoice_status") != "draft",
         "billed_tenths": t.get("billed_tenths"), "invoice_id": t["invoice_id"], "invoice_uid": t.get("invoice_uid"),
         "invoice_number": t.get("invoice_number"),
+        "flat_fee": bool(t.get("flat_fee")) and t["invoice_id"] is None,   # covered by a flat fee: won't be billed by the hour
         "user_id": t.get("user_id"), "user_uid": t.get("user_uid"),
         "timekeeper": {"id": t.get("tk_id") or f["timekeeper_id"], "name": t.get("tk_name") or f["timekeeper_name"],
                        "classification": t.get("tk_class") or f["timekeeper_class"], "email": t.get("tk_email")},
@@ -111,7 +114,8 @@ def entry_out(t: dict) -> dict:
 
 INVOICE_SQL = ("SELECT i.*, c.uid client_uid, c.name client_name, c.code client_code, m.uid matter_uid, m.name matter_name, "
                "(SELECT COUNT(*) FROM time_entries t WHERE t.invoice_id=i.id) line_count, "
-               "(SELECT SUM(tenths) FROM time_entries t WHERE t.invoice_id=i.id) total_tenths "
+               "(SELECT SUM(tenths) FROM time_entries t WHERE t.invoice_id=i.id) total_tenths, "
+               "(SELECT SUM(amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.reversed_at IS NULL) settled_cents "
                "FROM invoices i JOIN clients c ON c.id=i.client_id LEFT JOIN matters m ON m.id=i.matter_id")
 
 
@@ -132,6 +136,19 @@ def expense_out(x: dict) -> dict:
             "billed": x["invoice_id"] is not None and x.get("invoice_status") != "draft",
             "invoice_id": x["invoice_id"], "invoice_uid": x.get("invoice_uid"), "invoice_number": x.get("invoice_number"),
             "user_id": x["user_id"], "user_uid": x.get("user_uid"), "user_name": x.get("user_name"),
+            "created_at": iso(x["created_at"]), "updated_at": x["updated_at"]}
+
+
+FEE_SQL = EXPENSE_SQL.replace("FROM expenses x", "FROM fees x")
+
+
+def fee_out(x: dict) -> dict:
+    return {"id": x["id"], "uid": x["uid"], "fee_date": x["fee_date"], "client_id": x["client_id"], "client_uid": x.get("client_uid"),
+            "client_name": x.get("client_name"), "client_code": x.get("client_code"), "matter_id": x["matter_id"], "matter_uid": x.get("matter_uid"),
+            "matter_name": x.get("matter_name"), "matter_number": x.get("matter_number"), "description": x["description"],
+            "task_code": x["task_code"], "amount_cents": x["amount_cents"], "amount": _money(x["amount_cents"]), "currency": currency(),
+            "billed": x["invoice_id"] is not None and x.get("invoice_status") != "draft", "invoice_id": x["invoice_id"],
+            "invoice_uid": x.get("invoice_uid"), "invoice_number": x.get("invoice_number"), "user_id": x["user_id"], "user_name": x.get("user_name"),
             "created_at": iso(x["created_at"]), "updated_at": x["updated_at"]}
 
 
@@ -156,6 +173,11 @@ def invoice_out(i: dict, lines: bool = False) -> dict:
            "discount_cents": i.get("discount_cents") or 0, "discount": _money(i.get("discount_cents") or 0),
            "discount_note": i.get("discount_note"), "status": i.get("status") or "issued", "voided_at": i.get("voided_at"), "void_reason": i.get("void_reason"),
            "created_at": iso(i["created_at"]), "updated_at": i["updated_at"]}
+    from . import receivables
+    st = receivables.state(i)
+    out.update(due_date=st["due_date"], payment_status=st["payment_status"], paid_cents=st["settled_cents"], paid=_money(st["settled_cents"]),
+               balance_cents=st["balance_cents"], balance=_money(st["balance_cents"]), split_of_id=i["split_of"],
+               share_percent=i["share_bp"] / 100 if i["share_bp"] is not None else None)
     snap = None
     if i.get("lines_snapshot"):
         import json as _json
@@ -168,7 +190,12 @@ def invoice_out(i: dict, lines: bool = False) -> dict:
         import json as _json
         out["expenses"] = _json.loads(i["expenses_snapshot"]) if i.get("expenses_snapshot") else [
             expense_out(x) for x in db.query(EXPENSE_SQL + " WHERE x.invoice_id=? ORDER BY x.expense_date, x.id", (i["id"],))]
+        out["flat_fees"] = _json.loads(i["fees_snapshot"]) if i.get("fees_snapshot") else _fees(i["id"])
     return out
+
+
+def _fees(iid: int) -> list[dict]:
+    return [fee_out(x) for x in db.query(FEE_SQL + " WHERE x.invoice_id=? ORDER BY x.fee_date, x.id", (iid,))]
 
 
 def get_client(cid: int) -> dict:
@@ -282,6 +309,8 @@ def update_matter(mid: int, d: dict) -> dict:
         d["rate_cents"] = _cents(d["rate"])
     if "client_id" in d or "client_uid" in d:
         d["client_id"] = _resolve_client(d.get("client_id") or d.get("client_uid"))
+        if d["client_id"] != cur["client_id"] and (cur["split"] or db.query("SELECT 1 FROM fees WHERE matter_id=?", (mid,), one=True)):
+            raise Conflict("This matter has flat fees or shared payers; remove those before moving it to another client")
     fields = {k: d[k] for k in ("client_id", "name", "number", "client_matter_id", "rate_cents", "active") if k in d}
     if "active" in fields:
         fields["active"] = int(bool(fields["active"]))
@@ -290,6 +319,75 @@ def update_matter(mid: int, d: dict) -> dict:
     out = get_matter(mid)
     _event("matter.updated", out)
     return out
+
+
+def set_matter_billing(mid: int, d: dict) -> dict:
+    """flat_fee: time is covered by a flat fee. split: [{client_id, percent}] adding up to 100, or empty for no split."""
+    m = db.query("SELECT * FROM matters WHERE id=?", (mid,), one=True)
+    if not m:
+        raise NotFound(f"matter {mid}")
+    flat = int(bool(d.get("flat_fee", m["flat_fee"])))
+    split = m["split"]
+    if "split" in d:
+        rows = d["split"] or []
+        split = None
+        if rows:
+            out = [{"client_id": _resolve_client(r.get("client_id")), "bp": round(float(r.get("percent") or 0) * 100)} for r in rows]
+            ids = [r["client_id"] for r in out]
+            if len(out) < 2 or len(out) > 10 or len(set(ids)) != len(ids):
+                raise Invalid("A split needs 2 to 10 different payers")
+            if m["client_id"] not in ids:
+                raise Invalid("The matter's own client must be one of the payers")
+            if any(not 1 <= r["bp"] <= 9999 for r in out) or sum(r["bp"] for r in out) != 10000:
+                raise Invalid("Shares must each be above zero and add up to 100%")
+            out.sort(key=lambda r: r["client_id"] != m["client_id"])   # the matter's client comes first and carries the time
+            split = json.dumps(out)
+    if split != m["split"] and db.query("SELECT 1 FROM invoices WHERE matter_id IS ? AND status='draft'", (mid,), one=True):
+        raise Conflict("This matter has a draft bill. Issue or discard it before changing who pays.")
+    if split and not m["split"] and db.query("SELECT 1 FROM invoices i WHERE i.status='draft' AND (EXISTS(SELECT 1 FROM time_entries t WHERE t.invoice_id=i.id "
+                                             "AND t.matter_id=?) OR EXISTS(SELECT 1 FROM expenses x WHERE x.invoice_id=i.id AND x.matter_id=?) OR "
+                                             "EXISTS(SELECT 1 FROM fees f WHERE f.invoice_id=i.id AND f.matter_id=?))", (mid, mid, mid), one=True):
+        raise Conflict("Some of this matter's work is on a draft bill. Issue or discard it before splitting.")
+    db.execute("UPDATE matters SET flat_fee=?, split=? WHERE id=?", (flat, split, mid))
+    out = get_matter(mid)
+    _event("matter.updated", out, flat_fee=bool(flat), payers=len(json.loads(split)) if split else 1)
+    return out
+
+
+def get_fee(fid: int) -> dict:
+    x = db.query(FEE_SQL + " WHERE x.id=?", (fid,), one=True)
+    if not x:
+        raise NotFound(f"flat fee {fid}")
+    return fee_out(x)
+
+
+def create_fee(d: dict) -> dict:
+    ref = d.get("matter_id") or d.get("matter_uid")
+    m = db.query("SELECT * FROM matters WHERE id=? OR uid=?", (ref if isinstance(ref, int) else -1, str(ref)), one=True)
+    if not m:
+        raise Invalid("a flat fee needs a matter")
+    desc, amt = (d.get("description") or "").strip(), d["amount_cents"] if d.get("amount_cents") is not None else _cents(d.get("amount"))
+    if not desc:
+        raise Invalid("description is required")
+    if not amt or not 0 < amt <= 10_000_000_000:
+        raise Invalid("the amount must be above zero")
+    fid = db.execute("INSERT INTO fees(user_id,client_id,matter_id,fee_date,description,amount_cents,task_code) VALUES(?,?,?,?,?,?,?)",
+                     (_resolve_user(d), m["client_id"], m["id"], _date(d.get("fee_date")), desc[:500], amt, d.get("task_code") or None))
+    out = get_fee(fid)
+    _event("flat_fee.created", out, amount=out["amount"])
+    return out
+
+
+def delete_fee(fid: int) -> None:
+    x = db.query("SELECT * FROM fees WHERE id=?", (fid,), one=True)
+    if not x:
+        raise NotFound(f"flat fee {fid}")
+    if x["invoice_id"]:
+        _unlocked(x, "Flat fee")
+    if on_hold(x["client_id"], x["matter_id"]):
+        raise Conflict("Client or matter is on legal hold; records cannot be deleted")
+    db.execute("DELETE FROM fees WHERE id=? AND invoice_id IS NULL", (fid,))
+    _event("flat_fee.deleted", {"id": fid, "uid": x["uid"]}, client_id=x["client_id"], amount_cents=x["amount_cents"])
 
 
 def _tenths(d: dict) -> int:
@@ -421,6 +519,7 @@ def delete_entry(tid: int) -> None:
     if cur["email_id"] and not db.query("SELECT 1 FROM time_entries WHERE email_id=?", (cur["email_id"],), one=True):
         db.execute("UPDATE emails SET status='new' WHERE id=?", (cur["email_id"],))
     db.execute("UPDATE emails SET status='new', logged_entry_id=NULL WHERE logged_entry_id=?", (tid,))
+    db.execute("UPDATE calendar_events SET status='new', logged_entry_id=NULL WHERE logged_entry_id=?", (tid,))
     _event("time_entry.deleted", {"id": tid, "uid": cur["uid"]}, client_id=cur["client_id"], tenths=cur["tenths"],
            work_date=cur["work_date"])
 
@@ -519,23 +618,34 @@ def _draft(iid: int) -> dict:
 
 
 def bill_issues(iid: int, lines: list[dict] | None = None) -> dict:
-    """Client-rule problems on a draft, by line id."""
-    inv = db.query("SELECT client_id FROM invoices WHERE id=?", (iid,), one=True)
-    rules = bill_rules.get(inv["client_id"])
-    ent = {}
-    for ln in lines if lines is not None else _lines(iid):
-        if ln["no_charge"]:
-            continue
-        if found := bill_rules.check_entry(ln, rules):
-            ent[ln["id"]] = found
-    exp = {x["id"]: f for x in db.query("SELECT * FROM expenses WHERE invoice_id=?", (iid,)) if (f := bill_rules.check_expense(x, rules))}
-    return {"mode": rules["mode"], "entries": ent, "expenses": exp, "count": sum(map(len, ent.values())) + sum(map(len, exp.values()))}
+    """Client-rule problems on a draft, by line id. On a split bill every payer's rules count."""
+    inv = db.query("SELECT client_id, matter_id FROM invoices WHERE id=?", (iid,), one=True)
+    payers = [p["client_id"] for p in billing.split_of(inv["matter_id"])] or [inv["client_id"]]
+    lines = lines if lines is not None else _lines(iid)
+    expenses = db.query("SELECT * FROM expenses WHERE invoice_id=?", (iid,))
+    ent, exp, blocking = {}, {}, False
+    for cid in payers:
+        rules = bill_rules.get(cid)
+        tag = db.query("SELECT name FROM clients WHERE id=?", (cid,), one=True)["name"] + ": " if len(payers) > 1 else ""
+        n = 0
+        for box, rows, check in ((ent, [ln for ln in lines if not ln["no_charge"]], bill_rules.check_entry), (exp, expenses, bill_rules.check_expense)):
+            for r in rows:
+                if found := check(r, rules):
+                    box.setdefault(r["id"], []).extend({**f, "message": tag + f["message"]} for f in found)
+                    n += len(found)
+        blocking |= bool(n) and rules["mode"] == "block"
+    return {"mode": "block" if blocking else "warn", "entries": ent, "expenses": exp,
+            "count": sum(map(len, ent.values())) + sum(map(len, exp.values()))}
 
 
 def get_draft(iid: int) -> dict:
     _draft(iid)
     out = get_invoice(iid, lines=True)
-    return {**out, **{k: v for k, v in billing.totals(None, iid).items()}, "issues": bill_issues(iid, out["lines"])}
+    t, split = billing.totals(None, iid), billing.split_of(out["matter_id"])
+    names = {c["id"]: c["name"] for c in db.query("SELECT id, name FROM clients")} if split else {}
+    return {**out, **t, "issues": bill_issues(iid, out["lines"]),
+            "split": [{"client_id": s["client_id"], "client_name": names[s["client_id"]], "percent": s["bp"] / 100, "amount_cents": a}
+                      for s, a in zip(split, billing.shares(t["total_cents"], split))] if split else []}
 
 
 def create_draft(client_id: int, matter_id: int | None, start: str, end: str) -> dict:
@@ -548,7 +658,15 @@ def create_draft(client_id: int, matter_id: int | None, start: str, end: str) ->
     except ValueError as ex:
         raise Invalid(str(ex))
     audit.log("invoice.draft_created", "invoice", iid, client_id=cid)
-    return get_draft(iid)
+    out = get_draft(iid)
+    if not mid:   # say so when work was left off because its matter has several payers
+        out["left_out"] = [m["name"] for m in db.query(
+            "SELECT m.name FROM matters m WHERE m.client_id=? AND m.split IS NOT NULL AND ("
+            "EXISTS(SELECT 1 FROM time_entries t WHERE t.matter_id=m.id AND t.invoice_id IS NULL AND m.flat_fee=0 AND t.work_date BETWEEN ? AND ?) OR "
+            "EXISTS(SELECT 1 FROM fees f WHERE f.matter_id=m.id AND f.invoice_id IS NULL AND f.fee_date BETWEEN ? AND ?) OR "
+            "EXISTS(SELECT 1 FROM expenses x WHERE x.matter_id=m.id AND x.invoice_id IS NULL AND x.expense_date BETWEEN ? AND ?))",
+            (cid, *(start, end) * 3))]
+    return out
 
 
 def update_draft(iid: int, d: dict) -> dict:
@@ -583,6 +701,8 @@ def update_draft(iid: int, d: dict) -> dict:
         writes.append(("UPDATE time_entries SET invoice_id=NULL, billed_tenths=NULL, billed_narrative=NULL WHERE id=? AND invoice_id=?", (tid, iid)))
     for xid in d.get("remove_expenses") or []:
         writes.append(("UPDATE expenses SET invoice_id=NULL WHERE id=? AND invoice_id=?", (xid, iid)))
+    for fid in d.get("remove_fees") or []:
+        writes.append(("UPDATE fees SET invoice_id=NULL WHERE id=? AND invoice_id=?", (fid, iid)))
     if "discount" in d and d["discount"] is not None:
         c = _cents(d["discount"]) or 0
         if c < 0:
@@ -604,7 +724,7 @@ def update_draft(iid: int, d: dict) -> dict:
         conn.commit()
     finally:
         conn.close()
-    audit.log("invoice.draft_edited", "invoice", iid, lines_changed=changed, removed=len(d.get("remove_entries") or []) + len(d.get("remove_expenses") or []),
+    audit.log("invoice.draft_edited", "invoice", iid, lines_changed=changed, removed=sum(len(d.get(k) or []) for k in ("remove_entries", "remove_expenses", "remove_fees")),
               **({"discount": t["discount_cents"]} if "discount" in d else {}))
     return get_draft(iid)
 
@@ -619,31 +739,35 @@ def discard_draft(iid: int) -> None:
 def issue_draft(iid: int, override: str | None = None) -> dict:
     _draft(iid)
     lines = _lines(iid)
-    if not lines and not db.query("SELECT 1 FROM expenses WHERE invoice_id=?", (iid,), one=True):
+    fees = _fees(iid)
+    if not lines and not fees and not db.query("SELECT 1 FROM expenses WHERE invoice_id=?", (iid,), one=True):
         raise Invalid("This bill is empty")
     issues = bill_issues(iid, lines)
     override = (override or "").strip()
     if issues["mode"] == "block" and issues["count"] and not override:
         raise Conflict(f"{issues['count']} line problem(s) break this client's billing rules. Fix them, or issue anyway with a reason.")
-    if not billing.number_draft(iid):
+    ids = billing.number_draft(iid)
+    if not ids:
         raise Conflict("This bill was just issued by someone else.")
     # Keep an exact copy of the bill as rendered (RPC 1.15-style "copies of all bills rendered"), so later
     # edits, voids or rate changes never alter what the client received.
-    import json as _json
     exp = [expense_out(x) for x in db.query(EXPENSE_SQL + " WHERE x.invoice_id=? ORDER BY x.expense_date, x.id", (iid,))]
-    db.execute("UPDATE invoices SET html_snapshot=?, ledes_snapshot=?, lines_snapshot=?, expenses_snapshot=? WHERE id=?",
-               (billing.invoice_html(iid), billing.invoice_ledes(iid), _json.dumps(_lines(iid)), _json.dumps(exp), iid))
-    out = get_invoice(iid, lines=True)
-    _event("invoice.created", out, number=out["number"], total=out["total"],
-           **({"rule_problems": issues["count"], "override_reason": override[:300]} if issues["count"] and override else {}))
-    return out
+    lines, fees = json.dumps(_lines(iid)), json.dumps(_fees(iid))
+    for i in ids:
+        db.execute("UPDATE invoices SET html_snapshot=?, ledes_snapshot=?, lines_snapshot=?, expenses_snapshot=?, fees_snapshot=? WHERE id=?",
+                   (billing.invoice_html(i), billing.invoice_ledes(i), lines, json.dumps(exp), fees, i))
+    outs = [get_invoice(i, lines=True) for i in ids]
+    for out in outs:
+        _event("invoice.created", out, number=out["number"], total=out["total"],
+               **({"rule_problems": issues["count"], "override_reason": override[:300]} if issues["count"] and override else {}))
+    return {**outs[0], "issued": [{"id": o["id"], "number": o["number"], "client_name": o["client_name"], "total": o["total"]} for o in outs]}
 
 
 def create_invoice(client_id: int, matter_id: int | None, start: str, end: str, override: str | None = None) -> dict:
     """Bill straight away (the API's one-step path). A refusal leaves nothing behind."""
     d = create_draft(client_id, matter_id, start, end)
     try:
-        return issue_draft(d["id"], override)
+        return {**issue_draft(d["id"], override), "left_out": d.get("left_out") or []}
     except Exception:
         billing.discard_draft(d["id"])
         raise
@@ -658,7 +782,12 @@ def void_invoice(iid: int, reason: str | None = None) -> None:
         raise Conflict("invoice is already void")
     if inv["status"] == "draft":
         raise Conflict("That is a draft; discard it instead")
-    entry_ids = [r["id"] for r in db.query("SELECT id FROM time_entries WHERE invoice_id=?", (iid,))]
-    billing.void_invoice(iid, reason)
-    _event("invoice.voided", {"id": iid, "uid": inv["uid"], "number": inv["number"], "released_entry_ids": entry_ids},
-           reason=reason)
+    ids = billing.split_set(inv)
+    if db.query(f"SELECT 1 FROM payments WHERE reversed_at IS NULL AND invoice_id IN ({','.join('?' * len(ids))})", ids, one=True):
+        raise Conflict("Payments are recorded against " + ("this invoice" if len(ids) == 1 else "this split bill") + ". Reverse them first.")
+    rows = [db.query("SELECT id, uid, number FROM invoices WHERE id=?", (i,), one=True) for i in ids]
+    entries = {i: [r["id"] for r in db.query("SELECT id FROM time_entries WHERE invoice_id=?", (i,))] for i in ids}
+    if not billing.void_invoice(ids, reason):
+        raise Conflict("A payment was just recorded. Reverse it first.")
+    for r in rows:
+        _event("invoice.voided", {**r, "released_entry_ids": entries[r["id"]]}, reason=reason)

@@ -152,6 +152,61 @@ CREATE TABLE IF NOT EXISTS timers (
     work_date  TEXT NOT NULL
 );
 
+-- Flat fees (or instalments of one) charged to a matter, billed like time and expenses.
+CREATE TABLE IF NOT EXISTS fees (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER REFERENCES users(id),      -- timekeeper shown on LEDES
+    client_id    INTEGER NOT NULL REFERENCES clients(id),
+    matter_id    INTEGER NOT NULL REFERENCES matters(id),
+    fee_date     TEXT NOT NULL,                     -- billed once a bill's period covers this date
+    description  TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    task_code    TEXT,
+    invoice_id   INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Money received (or written off) against an issued invoice. Never edited or deleted: a mistake is reversed.
+CREATE TABLE IF NOT EXISTS payments (
+    id           INTEGER PRIMARY KEY,
+    invoice_id   INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL DEFAULT 'payment',   -- payment | writeoff
+    paid_date    TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    method       TEXT,
+    reference    TEXT,
+    note         TEXT,
+    user_id      INTEGER REFERENCES users(id),
+    reversed_at  TEXT,
+    reverse_reason TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS payments_invoice ON payments(invoice_id);
+
+-- One read-only calendar per person, used only to find meetings with no time logged.
+CREATE TABLE IF NOT EXISTS calendar_sources (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,             -- microsoft | google | ics
+    secret     TEXT NOT NULL,             -- encrypted refresh token or private calendar link
+    label      TEXT,
+    last_run   TEXT,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS calendar_events (
+    id        INTEGER PRIMARY KEY,
+    user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- nobody else sees it
+    ext_id    TEXT NOT NULL,
+    start_at  TEXT NOT NULL,              -- UTC ISO
+    end_at    TEXT NOT NULL,
+    title     TEXT,                       -- encrypted
+    people    TEXT,                       -- encrypted, outside attendees only
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    matter_id INTEGER REFERENCES matters(id) ON DELETE SET NULL,
+    status    TEXT NOT NULL DEFAULT 'new',  -- new | logged | ignored
+    logged_entry_id INTEGER,
+    UNIQUE (user_id, ext_id)
+);
+
 -- What was sent to an AI provider (never the content itself).
 CREATE TABLE IF NOT EXISTS ai_log (
     id         INTEGER PRIMARY KEY,
@@ -232,7 +287,7 @@ CREATE INDEX IF NOT EXISTS deliveries_due ON webhook_deliveries(status, next_at)
 
 # Entities exposed to other systems get a stable public uid, updated_at and deletion tombstones.
 TRACKED = {"clients": "client", "matters": "matter", "time_entries": "time_entry", "invoices": "invoice",
-           "match_rules": "rule", "users": "user", "expenses": "expense"}
+           "match_rules": "rule", "users": "user", "expenses": "expense", "fees": "flat_fee", "payments": "payment"}
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 _UUID = ("lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||"
          "substr('89ab',1+(abs(random())%4),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))")
@@ -282,6 +337,11 @@ _COLUMNS = [
     ("time_entries", "billed_narrative", "TEXT"),         # NULL = bill the narrative as recorded
     ("invoices", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("invoices", "discount_note", "TEXT"),
     ("invoices", "expenses_snapshot", "TEXT"),
+    ("matters", "flat_fee", "INTEGER NOT NULL DEFAULT 0"),  # 1 = time is covered by a flat fee and isn't billed by the hour
+    ("matters", "split", "TEXT"),                         # JSON [{client_id, bp}]: who pays what share, in 1/100 of a percent
+    ("invoices", "due_date", "TEXT"), ("invoices", "reminded_at", "TEXT"), ("invoices", "fees_snapshot", "TEXT"),
+    ("invoices", "split_of", "INTEGER"),                  # the invoice that carries the time, for the other payers' bills
+    ("invoices", "share_bp", "INTEGER"),                  # this payer's share, when a bill is split
     ("emails", "logged_entry_id", "INTEGER"),             # the entry that covers this email, when several share one
 ]
 

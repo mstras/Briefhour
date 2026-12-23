@@ -7,7 +7,7 @@
 
 <sub>Formerly PointOne. Existing installs keep working: see the [upgrade notes](CHANGELOG.md).</sub>
 
-Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. It finds sent email nobody logged, runs timers, and tracks expenses. Unbilled work becomes a draft bill to review, then a printable invoice or a LEDES 1998B file, and everything can flow to other systems through exports, a REST API and webhooks. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
+Time capture for attorneys, starting from the inbox. It reads email over IMAP without changing the mailbox, tags each message with a client and matter (by folder or sender), and lets the attorney log time in tenths. Narratives can be dictated. It finds sent email and client meetings nobody logged, runs timers, and tracks expenses and flat fees. Unbilled work becomes a draft bill to review, then a printable invoice or a LEDES 1998B file, and payments show who still owes what, and everything can flow to other systems through exports, a REST API and webhooks. Optional AI drafts entries and reviews bills, but only with models that never train on your data.
 
 ![Inbox: folders on the left, an email filed under a client folder, with time and a narrative ready to save](docs/screenshots/inbox.png)
 
@@ -19,6 +19,10 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 <tr>
 <td width="50%"><img src="docs/screenshots/missed.png" alt="Missed time: sent email with no time logged, grouped by conversation and day"><br><sub><b>Missed time</b> — sent email with nothing logged, ready to log or dismiss</sub></td>
 <td width="50%"><img src="docs/screenshots/draft-bill.png" alt="Draft bill with write-downs, expenses, a discount and billing-rule warnings"><br><sub><b>Draft bill</b> — adjust hours, wording and discounts before anything is final</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/owed.png" alt="What each client owes, by days past due"><br><sub><b>Owed</b> — balances by days late, statements and reminders</sub></td>
+<td width="50%"><img src="docs/screenshots/invoices.png" alt="Invoices with balances and overdue status"><br><sub><b>Invoices</b> — balances, part payments and overdue bills at a glance</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter with timekeepers"><br><sub><b>Invoice</b> — grouped by matter, with timekeepers; print to PDF or export LEDES</sub></td>
@@ -38,8 +42,9 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 **The answer.** Briefhour reads the attorney's mailbox, works out the client and matter for each email, and lets them log the time in one tap, with a dictated narrative if they like. Unbilled time becomes an invoice or a LEDES file. Time is captured while the work is fresh, not rebuilt later.
 
 - **Capture more of the time you work.** Log time against the email itself, in tenths, with the client and matter filled in. Outlook folders like `Clients/Acme/Lease` do the tagging.
-- **Find what slipped through.** The missed-time list shows every email you sent outside the firm with no time against it, already grouped and estimated.
+- **Find what slipped through.** The missed-time list shows email you sent outside the firm and client meetings with no time against them, already grouped and estimated.
 - **Send bills clients accept.** Each client's billing rules are checked while time is being logged and again before the bill goes out.
+- **Get paid.** Record payments, see who's late, and prepare a reminder or statement in a click.
 - **Bill faster.** Unbilled time and expenses turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
 - **Fits how lawyers already work.** Outlook and Microsoft 365, Gmail and Google Workspace, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
 - **Built for a firm.** Separate accounts for attorneys, paralegals and billing staff. Each mailbox is private, even from administrators. Two-factor sign-in.
@@ -93,14 +98,26 @@ Each person at the firm signs in with their own email and password, sees only th
 5. **Timer** in the header covers calls and other work with no email behind it.
 6. **Time → Missed time** shows what you sent but never logged.
 7. **Invoices** gathers a client's unbilled time and expenses (one matter or all) into a draft. Adjust it, issue it, then use View/PDF to print it or LEDES to e-bill.
+8. **Payment** records money received. **Invoices → Owed** shows who still owes what.
 
 ## Missed time
 
-**Time → Missed time** lists the email you sent to people outside the firm that has no time logged and isn't marked not billable. Messages in the same conversation on the same day become one line, with the client, matter, an estimate and a narrative filled in. Correct it and press **Log time**, or press **Not billable**. The tab shows how many are waiting from the last 7 days.
+**Time → Missed time** lists the email you sent to people outside the firm that has no time logged and isn't marked not billable. Client meetings from your calendar appear too, once you connect it. Messages in the same conversation on the same day become one line, with the client, matter, an estimate and a narrative filled in. Correct it and press **Log time**, or press **Not billable**. The tab shows how many are waiting from the last 7 days.
 
 - Estimates come from the length of what you wrote. They're a starting point, so check them before logging.
 - Only you see your list. No AI is involved.
-- It covers email only; calendar events and calls aren't included yet.
+- It covers email and calendar meetings. Phone calls appear only if they're on your calendar.
+
+### Connecting a calendar
+Each person connects their own under **Settings → My calendar**. Access is read-only, and only they see the result.
+
+| Way to connect | What it needs |
+|---|---|
+| **Microsoft 365 / Outlook.com** | An administrator adds the delegated permission **Calendars.Read** (Microsoft Graph) to the app registration used for mail |
+| **Google Calendar** | An administrator enables the **Google Calendar API** in the same Google Cloud project and adds the scope `calendar.events.readonly` |
+| **Private calendar link** | Nothing to set up. Paste the ICS link from Outlook ("Publish calendar"), Google ("Secret address in iCal format") or another calendar |
+
+Briefhour keeps only finished meetings from the last 90 days that include someone outside the firm or name a client or matter. Private, declined, cancelled, free and all-day items are never stored, and titles and names are encrypted. Calendar links must be `https://` and can't point to a private network; set `CALENDAR_ALLOW_PRIVATE=1` if your calendar server is on your own network.
 
 ## Timers
 
@@ -125,6 +142,33 @@ Each person at the firm signs in with their own email and password, sees only th
 
 These changes apply only to the bill. The hours and narrative originally recorded are kept, and the audit trail records the change. A bill can't show more hours than were worked. The invoice number is assigned when you press **Issue bill**; after that the bill is fixed and can only be voided. Discarding a draft returns everything to unbilled.
 
+## Payments and what's owed
+
+Press **Payment** next to an invoice to record money received: all of it or part, with the date, method and check number. You can also tick several invoices and mark them paid together, which is the quick way to catch up on bills from before 0.5.0.
+
+- **Owed** lists each client's balance by how late it is (1–30, 31–60, 61–90 and over 90 days).
+- **Statement** is a printable summary of a client's open invoices.
+- **Reminder** writes a polite note about overdue bills. Check it, then copy it or open it in your own email. Briefhour never emails clients itself.
+- **Write-off** closes a balance you won't collect, with a reason.
+- **Payment link:** add your payment processor's page under **Settings → Firm & branding** and it's printed on invoices and reminders. It can include `{number}` and `{amount}`. Briefhour doesn't process cards or see payment details. Payments aren't detected automatically: record them, or have your processor post them through the API.
+
+Payments are never edited or deleted. If a check bounces, **Reverse** keeps the entry on record but stops counting it. An invoice with payments can't be voided until they're reversed.
+
+> **Trust money isn't covered.** Briefhour won't record more than a bill's balance, because money paid in advance usually belongs in a client trust account. Keep using your trust accounting system for retainers.
+
+<img src="docs/screenshots/payment.png" width="50%" alt="Recording a payment">
+
+## Flat fees and shared bills
+
+Open **Clients → billing** next to a matter.
+
+- **Flat fees:** add the fee, or one line per instalment with the date to bill it. Tick **Time on this matter is covered by a flat fee** and hours logged there are kept but never billed. Leave it off to bill a flat fee and hourly time together. Flat fees go out as single-unit fee lines in the LEDES file.
+- **Several payers:** split a matter's bills by percentage between two or more clients, such as an insurer and its insured. You review one draft; issuing it creates a separately numbered invoice for each payer, showing the same work and their share. Shares add up to the cent. Every payer's billing rules are checked. Voiding one voids the set.
+
+Each payer sees the full narratives, so check that sharing them is right for the matter. Payers' names aren't shown to each other.
+
+<img src="docs/screenshots/matter-billing.png" width="50%" alt="A flat-fee matter split between two payers">
+
 ## Client billing rules
 
 Many corporate clients set outside counsel guidelines and reject lines that break them. Under **Clients → set billing rules**, record what a client requires:
@@ -137,6 +181,10 @@ Many corporate clients set outside counsel guidelines and reject lines that brea
 Problems show while you log time, in the Time list and on the draft. For each client you choose whether they only **warn** or also **stop the bill** until someone gives a reason, which goes in the audit trail. These are fixed checks that run on your server, without AI. Block-billing and vague-wording checks look for typical patterns, so they can miss some lines and flag good ones.
 
 <img src="docs/screenshots/billing-rules.png" width="50%" alt="Billing rules for one client">
+
+**Filling them in from a document.** If AI is on, open **Fill in from the client's guidelines** and choose a PDF, Word file or text. The model suggests rules and shows the sentence each came from. Anything it can't point to in the document is flagged. Nothing is saved until you press **Save rules**, and the document isn't stored. Scanned PDFs need their text pasted in. Requirements Briefhour can't check are kept as notes.
+
+<img src="docs/screenshots/guidelines.png" width="50%" alt="Rules suggested from a guidelines document, each with its source sentence">
 
 ## Folders as client and matter placeholders
 
@@ -175,6 +223,7 @@ Briefhour is tested against the folder conventions of Exchange, Microsoft 365, O
 
 1. In Microsoft Entra ID, go to **App registrations → New registration**. Under **Authentication**, set **Allow public client flows** to *Yes*.
 2. Under **API permissions**, add the delegated permission **IMAP.AccessAsUser.All** (Office 365 Exchange Online), plus `offline_access`, then grant consent.
+   To let people connect their calendars too, also add **Calendars.Read** (Microsoft Graph, delegated).
 3. In Briefhour, go to **Settings → Mail setup → Microsoft 365 / Outlook.com** and enter the application (client) ID. For Outlook.com accounts, set the tenant to `consumers`.
 4. Each person goes to **Settings → My account**, chooses **Microsoft 365 / Outlook.com** as the sign-in, then **Connect Microsoft account**, opens the link, enters the code and signs in. Briefhour keeps the refresh token encrypted and renews it automatically.
 
@@ -217,7 +266,7 @@ Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly 
 **Sign in with Google (recommended).** Google no longer accepts regular passwords from mail apps, so each person signs in with their Google account instead. Set up once per firm:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Gmail API**.
-2. Under **Google Auth Platform**, set the audience to **Internal** (Google Workspace). Under **Data access**, add the scope `https://mail.google.com/`.
+2. Under **Google Auth Platform**, set the audience to **Internal** (Google Workspace). Under **Data access**, add the scope `https://mail.google.com/`. For calendars, also enable the **Google Calendar API** and add `https://www.googleapis.com/auth/calendar.events.readonly`.
 3. Under **Clients**, create an OAuth client of type **Web application**, with the authorized redirect URI `https://<your Briefhour address>/api/oauth/google/callback`.
 4. In Briefhour, go to **Settings → Mail setup → Google / Gmail** and enter the client ID, client secret and Briefhour's public `https://` address. The card shows the exact redirect URI to paste into Google.
 5. Each person goes to **Settings → My account**, chooses **Google / Gmail** as the sign-in, and presses **Sign in with Google**.
@@ -227,7 +276,7 @@ Gmail labels work as folders, so a `Clients/Acme/Lease` label tags mail exactly 
 What to expect:
 - **The permission sounds broader than it is.** Google's consent screen asks to "read, compose, send and permanently delete" email, because `https://mail.google.com/` is the only Google scope that allows IMAP. Briefhour still opens folders read-only and never changes, sends or deletes mail.
 - **Sign-in is tied to the Briefhour user.** Google sends the browser back to Briefhour, and the result is accepted only for the same signed-in person who started it, only for the mailbox address on their account, and only if the mail permission was granted. Anything else is refused and revoked at Google.
-- **Tokens:** the refresh token is stored encrypted (AES-256-GCM). Disconnecting, or changing the mailbox address, also revokes Briefhour's access at Google.
+- **Tokens:** the refresh token is stored encrypted (AES-256-GCM). Disconnecting, or changing the mailbox address, also revokes Briefhour's access at Google (unless your calendar is still connected through Google, because Google revokes both together).
 - **Workspace admins** who restrict third-party apps need to mark the client ID as trusted under **Security → Access and data control → API controls**, and IMAP must be on for users.
 
 **Personal @gmail.com accounts** can't use an Internal app. For those, an [App Password](https://myaccount.google.com/apppasswords) is simpler: turn on 2-Step Verification, create an App Password, and choose **IMAP password / app password** as the sign-in with server `imap.gmail.com`. (An External app works too, but Google limits unverified Gmail apps to test users whose sign-ins expire after 7 days, and verification requires a security assessment.)
@@ -268,6 +317,7 @@ The terms below were checked in December 2026. They change, so verify them yours
 |---|---|---|
 | **✨ Suggest** | Email panel | This email's text (up to `AI_MAX_CHARS`), subject and folder, plus your client and matter names. Returns: billable or not and why, client and matter, time in tenths, narrative, and optional UTBMS codes. It fills in the form; nothing is saved until you press Save. |
 | **Narrative polish** | Dictation / Polish text | The dictated note and email subject. Returns a clean narrative, plus the time if you said it ("point three", "twenty minutes"). |
+| **✨ Read guidelines** | Client billing rules | The passages of the client's guidelines that mention billing. Returns suggested rules with the sentence each came from; a person checks and saves them. |
 | **✨ Pre-bill review** | Time tab | Unbilled narratives with their dates and hours. Flags vague, block-billed, duplicate, excessive or administrative entries and suggests better wording. You choose what to apply. |
 
 Safeguards:
@@ -276,7 +326,6 @@ Safeguards:
 - **Visible status:** the header badge shows which provider is active, and clicking it shows the policy.
 
 ### Other ways AI could help (ideas for later versions)
-- **Reading guidelines:** turn a client's outside-counsel guidelines document into billing rules for someone to approve.
 - **Matter summaries:** a running summary of each matter drawn from its folder, for status reports and invoice cover letters.
 - **Suggested filing:** propose which client folder an Inbox email belongs in.
 - **Smart rules:** learn sender-to-client rules from the attorney's corrections, without sending data anywhere.
@@ -350,7 +399,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -
 | `GET/POST /matters`, `GET/PATCH /matters/{id}` | |
 | `GET/POST /time-entries`, `GET/PATCH/DELETE /time-entries/{id}` | Billed entries are read-only |
 | `GET/POST /expenses`, `GET/PATCH/DELETE /expenses/{id}` | Billed expenses are read-only |
-| `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST issues an invoice for a period's unbilled time and expenses in one step, with no draft; a client whose rules stop the bill needs an `override` reason. DELETE voids. Drafts made in the app aren't listed |
+| `GET/POST /flat-fees`, `DELETE /flat-fees/{id}` | Billed once a bill's period covers `fee_date` |
+| `GET/POST /payments`, `DELETE /payments/{id}?reason=` | Record a payment or write-off; leave out the amount to settle the balance. DELETE reverses it and keeps it on record |
+| `GET /receivables` | What each client owes, by days past due |
+| `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST issues an invoice for a period's unbilled time and expenses in one step, with no draft; a client whose rules stop the bill needs an `override` reason. For a split matter the response's `issued` lists every payer's invoice, and `left_out` names split matters to bill separately. Invoices carry `balance`, `due_date` and `payment_status`. DELETE voids. Drafts made in the app aren't listed |
 | `GET /invoices/{id}/ledes`, `/invoices/{id}/html` | |
 | `GET /emails` | The token owner's own mailbox only; `include_body=true` needs the `emails` scope |
 | `GET /changes?since=` | Everything changed since a point in time, plus deletions and `next_since` |
@@ -366,7 +418,7 @@ Conventions:
 
 ### Webhooks
 
-Events: `time_entry.created|updated|deleted`, `expense.created|updated|deleted`, `invoice.created|voided`, `client.created|updated`, `matter.created|updated`.
+Events: `time_entry.created|updated|deleted`, `expense.created|updated|deleted`, `invoice.created|voided`, `payment.recorded|reversed`, `flat_fee.created|deleted`, `client.created|updated`, `matter.created|updated`.
 
 ```json
 {"id": "evt_…", "type": "time_entry.created", "created_at": "2026-12-17T21:04:11.120Z", "data": { …same shape as the API… }}
@@ -417,20 +469,23 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 | `users` | email, name, role, scrypt password hash, encrypted TOTP secret, timekeeper ID/class/rate, lockout and session state |
 | `mailboxes` | one per user: server, sign-in method, encrypted password or Microsoft refresh token, sync settings and status |
 | `clients` | name, code (LEDES CLIENT_ID), default rate, billing rules |
-| `matters` | per client: name, firm number, client's matter id, rate override |
+| `matters` | per client: name, firm number, client's matter id, rate override, whether time is covered by a flat fee, who pays |
 | `folders` | server name (raw and decoded), type (inbox, sent, junk…), sync override, mapped client and matter, and how the mapping was set (pattern or manual) |
 | `match_rules` | `jane@acme.com` or `@acme.com` → client (+ optional matter) |
 | `emails` | per-user IMAP copy: headers, encrypted body, folder, direction in/out, thread key, client/matter, status new/logged/ignored |
 | `time_entries` | timekeeper (user), client, matter, optional email, date, **tenths** (int), **rate_cents** frozen at entry time, narrative, raw dictation, UTBMS codes, invoice, and the billed hours and wording if the draft changed them |
 | `expenses` | client, matter, date, UTBMS expense code, description, quantity × unit price, invoice |
+| `fees` | flat fees: matter, date to bill, description, amount, invoice |
+| `payments` | invoice, payment or write-off, date, amount, method, reference, and the reason if reversed |
+| `calendar_sources`, `calendar_events` | per user: encrypted calendar access, and recent client meetings with encrypted titles and names |
 | `timers` | per user: client, matter, note, accumulated seconds, running since |
-| `invoices` | number `YYYY-NNNN`, client, optional matter, period, status (draft, issued, void), discount, total. Voiding returns its time and expenses to unbilled. |
+| `invoices` | number `YYYY-NNNN`, client, optional matter, period, status (draft, issued, void), due date, discount, total, and the payer's share if the bill is split. Voiding returns its time and expenses to unbilled. |
 | `ai_log` | time, feature, provider, model, characters sent, success. No content. |
 | `audit_log` | append-only, hash-chained trail of who did what, when, from where |
 | `deleted_records` | tombstones for API sync |
 | `api_tokens`, `webhooks`, `webhook_deliveries` | integration settings and delivery log |
 
-`clients`, `matters`, `time_entries`, `expenses`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
+`clients`, `matters`, `time_entries`, `expenses`, `fees`, `payments`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
 
 The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`. It is stored on each entry, so a later rate change doesn't alter time already logged. Entries on an invoice are locked until that invoice is voided.
 
@@ -446,9 +501,9 @@ Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`
 - Single sign-on (OIDC / SAML) and WebAuthn passkeys
 - Per-matter rates for individual timekeepers
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
-- Calendar events alongside missed email, and rebuilding past weeks
-- Payments and overdue bills
-- Reports for partners: hours, write-downs and unbilled work
-- Flat fees, retainers and matter budgets
+- Bills a client rejects or reduces: record what was cut and why, then appeal or resubmit
+- Reports for partners: hours, write-downs, collected against billed
+- Matter budgets, and issuing a month's bills in one run
+- Trust accounting, as its own release with professional review
 - Ready-made connectors for QuickBooks / Clio on top of the API
 - The AI ideas listed above

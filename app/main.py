@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, crypto, retention, security, db, bill_rules, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks, worklog
+from . import accounts, ai, api_v1, audit, billing, calendars, crypto, guidelines, receivables, retention, security, db, bill_rules, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks, worklog
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -39,6 +39,7 @@ async def lifespan(app):
         retention.start_daily()
     if os.environ.get("DISABLE_POLLER") != "1":
         imap_sync.start_background()
+        calendars.start_background()
     if os.environ.get("DISABLE_WEBHOOK_WORKER") != "1":
         webhooks.start_worker()
     yield
@@ -58,7 +59,9 @@ ROUTE_RULES = [
     (r"^/api/entries\.csv$", "GET", "export"),
     (r"^/api/entries(/|$)", "GET", "time.own|time.view_all"),
     (r"^/api/entries(/|$)", None, "time.own|time.edit_all"),
-    (r"^/api/missed(/|$)", None, "inbox"),
+    (r"^/api/(missed|calendar)(/|$)", None, "inbox"),
+    (r"^/api/ai/guidelines$", None, "clients.manage"),
+    (r"^/api/(fees|payments|receivables)(/|$)", None, "invoices"),
     (r"^/api/timers(/|$)", None, "time.own"),
     (r"^/api/expenses(/|$)", "GET", "time.own|time.view_all"),
     (r"^/api/expenses(/|$)", None, "time.own|time.edit_all"),
@@ -699,6 +702,15 @@ def google_callback(state: str = "", code: str = "", error: str = ""):
         msg = "Google sign-in was cancelled." if error == "access_denied" else f"Google sign-in failed ({error[:60]})."
         audit.log("mailbox.google_signin_failed", error=error[:60])
         return RedirectResponse("/?" + urllib.parse.urlencode({"google_error": msg}), status_code=303)
+    if state.startswith("cal-"):
+        try:
+            email = calendars.google_finish(state, code, accounts.me()["id"])
+        except Exception as ex:
+            audit.log("calendar.google_signin_failed", error=str(ex)[:120])
+            return RedirectResponse("/?" + urllib.parse.urlencode({"google_error": str(ex)}), status_code=303)
+        audit.log("calendar.connected", kind="google", email=email)
+        calendars.sync_user(accounts.me()["id"])
+        return RedirectResponse("/?google=calendar", status_code=303)
     try:
         r = google_oauth.finish(state, code, accounts.me()["id"])
     except Exception as ex:
@@ -712,6 +724,55 @@ def google_callback(state: str = "", code: str = "", error: str = ""):
 def google_disconnect():
     google_oauth.disconnect(_my_mailbox())
     audit.log("mailbox.google_disconnected")
+    return {"ok": True}
+
+
+# ---------- calendar (your own, read-only) ----------
+class IcsIn(BaseModel):
+    url: str
+
+
+@app.get("/api/calendar")
+def calendar_status():
+    return calendars.status(accounts.me()["id"])
+
+
+@app.post("/api/calendar/microsoft")
+def calendar_ms():
+    try:
+        return calendars.ms_start(accounts.me()["id"])
+    except RuntimeError as ex:
+        raise HTTPException(400, str(ex))
+
+
+@app.post("/api/calendar/google")
+def calendar_google(request: Request):
+    try:
+        return {"url": calendars.google_start(accounts.me()["id"], _base_url(request))}
+    except RuntimeError as ex:
+        raise HTTPException(400, str(ex))
+
+
+@app.post("/api/calendar/link")
+def calendar_link(body: IcsIn):
+    try:
+        calendars.ics_connect(accounts.me()["id"], body.url)
+    except (RuntimeError, ValueError) as ex:
+        raise HTTPException(400, str(ex))
+    audit.log("calendar.connected", kind="ics")
+    return calendars.status(accounts.me()["id"])
+
+
+@app.post("/api/calendar/sync")
+def calendar_sync():
+    calendars.sync_user(accounts.me()["id"])
+    return calendars.status(accounts.me()["id"])
+
+
+@app.delete("/api/calendar")
+def calendar_disconnect():
+    calendars.disconnect(accounts.me()["id"])
+    audit.log("calendar.disconnected")
     return {"ok": True}
 
 
@@ -803,7 +864,11 @@ def list_clients():
     rules = db.query("SELECT * FROM match_rules ORDER BY pattern")
     unbilled = {r["client_id"]: r for r in db.query(
         "SELECT client_id, SUM(tenths) tenths, SUM(tenths*rate_cents/10.0) cents FROM time_entries "
-        "WHERE invoice_id IS NULL GROUP BY client_id")}
+        "WHERE invoice_id IS NULL AND (matter_id IS NULL OR matter_id NOT IN (SELECT id FROM matters WHERE flat_fee=1)) GROUP BY client_id")}
+    owed = {c["client_id"]: c for c in receivables.aging()["clients"]} if accounts.can("invoices") else {}
+    fees = {r["client_id"]: r["n"] for r in db.query("SELECT client_id, SUM(amount_cents) n FROM fees WHERE invoice_id IS NULL GROUP BY client_id")}
+    for m in matters:
+        m["split"] = [{"client_id": s["client_id"], "percent": s["bp"] / 100} for s in json.loads(m["split"])] if m["split"] else []
     exp = {r["client_id"]: r["n"] for r in db.query("SELECT client_id, SUM(amount_cents) n FROM expenses WHERE invoice_id IS NULL GROUP BY client_id")}
     for c in clients:
         c["matters"] = [m for m in matters if m["client_id"] == c["id"]]
@@ -812,6 +877,8 @@ def list_clients():
         c["unbilled_tenths"] = u.get("tenths") or 0
         c["unbilled_cents"] = round(u.get("cents") or 0)
         c["unbilled_expense_cents"] = exp.get(c["id"], 0)
+        c["unbilled_fee_cents"] = fees.get(c["id"], 0)
+        c["owed_cents"], c["overdue_cents"] = (owed.get(c["id"], {}).get(k, 0) for k in ("balance_cents", "overdue_cents"))
         c["billing_rules"] = {**bill_rules.DEFAULTS, **json.loads(c["billing_rules"])} if c.get("billing_rules") else None
     return clients
 
@@ -863,6 +930,17 @@ def create_matter(m: MatterIn):
 def update_matter(mid: int, m: MatterIn):
     _svc(services.update_matter, mid, {**m.model_dump(), "rate_cents": _cents(m.rate)})
     return {"ok": True}
+
+
+@app.put("/api/matters/{mid}/billing")
+def matter_billing(mid: int, body: dict):
+    d = {k: body[k] for k in ("flat_fee", "split") if k in body}
+    if not isinstance(d.get("split") or [], list) or not all(isinstance(x, dict) for x in d.get("split") or []):
+        raise HTTPException(400, "split must be a list")
+    try:
+        return _svc(services.set_matter_billing, mid, d)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Each payer needs a percentage")
 
 
 class RuleIn(BaseModel):
@@ -1044,6 +1122,21 @@ def ai_review(body: ReviewIn):
         raise HTTPException(502, str(ex))
 
 
+@app.post("/api/ai/guidelines")
+async def ai_guidelines(file: UploadFile | None = File(None), text: str = Form("")):
+    """Propose billing rules from a client's guidelines. Nothing is saved here."""
+    _ai_guard()
+    data = await file.read(guidelines.MAX_BYTES + 1) if file else text.encode()
+    try:
+        out = await run_in_threadpool(lambda: guidelines.propose(guidelines.text_of(data, "")))
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    except ai.AIError as ex:
+        raise HTTPException(502, str(ex))
+    audit.log("ai.guidelines", provider=ai.provider(), rules=len(out["found"]))
+    return out
+
+
 # ---------- time entries ----------
 class EntryIn(BaseModel):
     user_id: int | None = None   # timekeeper; defaults to you
@@ -1059,7 +1152,7 @@ class EntryIn(BaseModel):
     rate: float | None = None  # override
 
 
-ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, i.number invoice_number, i.status invoice_status, "
+ENTRY_SQL = ("SELECT t.*, c.name client_name, m.name matter_name, COALESCE(m.flat_fee,0) flat_fee, i.number invoice_number, i.status invoice_status, "
              "CASE WHEN e.user_id=? THEN e.subject END email_subject, u.name user_name, u.timekeeper_id tk_id "
              "FROM time_entries t JOIN clients c ON c.id=t.client_id LEFT JOIN matters m ON m.id=t.matter_id "
              "LEFT JOIN invoices i ON i.id=t.invoice_id LEFT JOIN emails e ON e.id=t.email_id "
@@ -1090,7 +1183,8 @@ def list_entries(unbilled: bool = False, client_id: int | None = None, start: st
     rows, rules = _entries(unbilled, client_id, start, end, user_id), {}
     for r in rows:
         r["amount_cents"] = db.amount_cents(r["tenths"], r["rate_cents"])
-        if not r["invoice_id"]:
+        r["flat_fee"] = bool(r["flat_fee"]) and not r["invoice_id"]
+        if not r["invoice_id"] and not r["flat_fee"]:
             cr = rules.setdefault(r["client_id"], bill_rules.get(r["client_id"]))
             r["issues"] = [] if bill_rules.is_default(cr) else bill_rules.check_entry(r, cr)
     return rows
@@ -1147,7 +1241,8 @@ def delete_entry(tid: int):
 
 # ---------- missed time ----------
 class MissedIn(BaseModel):
-    email_ids: list[int]
+    email_ids: list[int] = []
+    event_id: int | None = None
     client_id: int
     matter_id: int | None = None
     work_date: str
@@ -1170,6 +1265,9 @@ def missed_log(body: MissedIn):
 
 @app.post("/api/missed/dismiss")
 def missed_dismiss(body: dict):
+    if isinstance(body.get("event_id"), int):
+        _svc(worklog.dismiss_missed, [], body["event_id"])
+        return {"ok": True}
     ids = body.get("email_ids")
     if not isinstance(ids, list) or not all(isinstance(x, int) for x in ids):
         raise HTTPException(400, "email_ids must be a list of ids")
@@ -1295,6 +1393,7 @@ class DraftEdit(BaseModel):
     lines: list[DraftLine] = []
     remove_entries: list[int] = []
     remove_expenses: list[int] = []
+    remove_fees: list[int] = []
     discount: float | None = None
     discount_note: str | None = None
 
@@ -1305,15 +1404,21 @@ class IssueIn(BaseModel):
 
 @app.get("/api/invoices")
 def list_invoices():
-    return db.query("SELECT i.id, i.number, i.client_id, i.matter_id, i.issued_date, i.period_start, i.period_end, i.total_cents, i.status, "
-                    "i.void_reason, c.name client_name, m.name matter_name FROM invoices i JOIN clients c ON c.id=i.client_id "
+    rows = db.query("SELECT i.id, i.number, i.client_id, i.matter_id, i.issued_date, i.due_date, i.reminded_at, i.period_start, i.period_end, "
+                    "i.total_cents, i.status, i.split_of, i.share_bp, i.void_reason, c.name client_name, m.name matter_name, "
+                    f"{receivables._SETTLED} settled_cents FROM invoices i JOIN clients c ON c.id=i.client_id "
                     "LEFT JOIN matters m ON m.id=i.matter_id ORDER BY i.status='draft' DESC, i.id DESC")
+    for r in rows:
+        r.update(receivables.state(r))
+        r["share_percent"] = r.pop("share_bp") / 100 if r["share_bp"] is not None else None
+    return rows
 
 
 @app.post("/api/invoices")
 def create_invoice(body: InvoiceIn):
     """The screen always starts with a draft; nothing goes out until it's issued."""
-    return {"id": _svc(services.create_draft, body.client_id, body.matter_id, body.start, body.end)["id"]}
+    d = _svc(services.create_draft, body.client_id, body.matter_id, body.start, body.end)
+    return {"id": d["id"], "left_out": d.get("left_out") or []}
 
 
 @app.get("/api/invoices/{iid}")
@@ -1329,7 +1434,7 @@ def edit_draft(iid: int, body: DraftEdit):
 @app.post("/api/invoices/{iid}/issue")
 def issue_draft(iid: int, body: IssueIn):
     r = _svc(services.issue_draft, iid, body.override)
-    return {"id": r["id"], "number": r["number"]}
+    return {"id": r["id"], "number": r["number"], "issued": r["issued"]}
 
 
 @app.delete("/api/invoices/{iid}")
@@ -1340,6 +1445,85 @@ def void_invoice(iid: int, reason: str | None = None):
     else:
         _svc(services.void_invoice, iid, reason)
     return {"ok": True}
+
+
+# ---------- flat fees ----------
+class FeeIn(BaseModel):
+    matter_id: int
+    fee_date: str | None = None
+    description: str
+    amount: float
+    task_code: str | None = None
+
+
+@app.get("/api/fees")
+def list_fees(matter_id: int | None = None):
+    return [services.fee_out(x) for x in db.query(services.FEE_SQL + (" WHERE x.matter_id=?" if matter_id else "") + " ORDER BY x.fee_date, x.id",
+                                                  (matter_id,) if matter_id else ())]
+
+
+@app.post("/api/fees")
+def create_fee(body: FeeIn):
+    return {"id": _svc(services.create_fee, body.model_dump())["id"]}
+
+
+@app.delete("/api/fees/{fid}")
+def delete_fee(fid: int):
+    _svc(services.delete_fee, fid)
+    return {"ok": True}
+
+
+# ---------- payments ----------
+class PaymentIn(BaseModel):
+    invoice_ids: list[int]
+    amount: float | None = None     # leave out to settle each invoice's whole balance
+    kind: str = "payment"
+    paid_date: str | None = None
+    method: str | None = None
+    reference: str | None = None
+    note: str | None = None
+
+
+@app.get("/api/receivables")
+def get_receivables():
+    return receivables.aging()
+
+
+@app.get("/api/receivables/{cid}/reminder")
+def get_reminder(cid: int):
+    return _svc(receivables.reminder, cid)
+
+
+@app.post("/api/receivables/{cid}/reminded")
+def post_reminded(cid: int):
+    return _svc(receivables.mark_reminded, cid)
+
+
+@app.get("/api/payments")
+def list_payments(invoice_id: int):
+    return receivables.for_invoice(invoice_id)
+
+
+@app.post("/api/payments")
+def create_payment(body: PaymentIn):
+    d = body.model_dump()
+    ids = list(dict.fromkeys(d.pop("invoice_ids")))
+    amt = d.pop("amount")
+    if amt is not None and len(ids) != 1:
+        raise HTTPException(400, "An amount applies to one invoice at a time")
+    return _svc(receivables.record, [{**d, "invoice_id": i, "amount_cents": _cents(amt)} for i in ids])
+
+
+@app.delete("/api/payments/{pid}")
+def reverse_payment(pid: int, reason: str = ""):
+    return _svc(receivables.reverse, pid, reason)
+
+
+@app.get("/invoices/statement/{cid}", response_class=HTMLResponse)
+def statement(cid: int):
+    out = _svc(receivables.statement_html, cid)
+    audit.log("client.statement_viewed", "client", cid)
+    return out
 
 
 @app.get("/invoices/{iid}.html", response_class=HTMLResponse)

@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import billing, db, export, services
+from . import billing, db, export, receivables, services
 
 api = FastAPI(title="Briefhour API", version="1", docs_url="/docs", redoc_url=None, openapi_url="/openapi.json",
               description=__doc__)
@@ -425,6 +425,84 @@ def delete_invoice(iid: int, reason: str | None = None, c: Caller = Depends(writ
     return Response(status_code=204)
 
 
+# ---------------------------------------------------------------- flat fees and payments
+
+class FeeIn(BaseModel):
+    matter_id: int | None = None
+    matter_uid: str | None = None
+    user_id: int | None = Field(None, description="Timekeeper shown on LEDES; defaults to the token's owner")
+    fee_date: str | None = Field(None, description="YYYY-MM-DD; billed once a bill's period covers it. Defaults to today")
+    description: str
+    amount: float | None = None
+    amount_cents: int | None = None
+    task_code: str | None = None
+
+
+@api.get("/flat-fees", summary="List flat fees")
+def list_fees(client_id: int | None = None, matter_id: int | None = None, billed: bool | None = None, updated_since: str | None = None,
+              cursor: str | None = None, limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = [], []
+    for col, v in (("x.client_id=?", client_id), ("x.matter_id=?", matter_id)):
+        if v:
+            w.append(col); a.append(v)
+    if billed is not None:
+        w.append("i.status='issued'" if billed else "(i.id IS NULL OR i.status='draft')")
+    return page(services.FEE_SQL, "x", w, a, services.fee_out, limit, cursor, updated_since)
+
+
+@api.post("/flat-fees", status_code=201)
+def post_fee(body: FeeIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    d = {**body.model_dump(exclude_none=True), "_default_user_id": c.user_id}
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201, services.create_fee(d))
+
+
+@api.delete("/flat-fees/{fid}", status_code=204, summary="Delete an unbilled flat fee")
+def delete_fee(fid: int, c: Caller = Depends(writer)):
+    services.delete_fee(fid)
+    return Response(status_code=204)
+
+
+class PaymentIn(BaseModel):
+    invoice_id: int
+    amount: float | None = Field(None, description="Leave out amount and amount_cents to settle the whole balance")
+    amount_cents: int | None = None
+    kind: str = Field("payment", description="payment or writeoff (a write-off needs a note)")
+    paid_date: str | None = Field(None, description="YYYY-MM-DD; defaults to today")
+    method: str | None = Field(None, description="check, card, ach, wire, cash or other")
+    reference: str | None = Field(None, description="Check or transaction number. Never a card number")
+    note: str | None = None
+
+
+@api.get("/payments", summary="List payments and write-offs, including reversed ones")
+def list_payments(client_id: int | None = None, invoice_id: int | None = None, updated_since: str | None = None, cursor: str | None = None,
+                  limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = [], []
+    for col, v in (("i.client_id=?", client_id), ("p.invoice_id=?", invoice_id)):
+        if v:
+            w.append(col); a.append(v)
+    return page(receivables.PAYMENT_SQL, "p", w, a, receivables.payment_out, limit, cursor, updated_since)
+
+
+@api.post("/payments", status_code=201, summary="Record a payment (e.g. from your payment processor)")
+def post_payment(body: PaymentIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    if (r := _idem_get(idempotency_key, c)):
+        return r
+    d = body.model_dump()
+    if d["amount_cents"] is None and d["amount"] is not None:
+        d["amount_cents"] = services._cents(d["amount"])
+    return _idem_put(idempotency_key, c, 201, receivables.record([d])[0])
+
+
+@api.delete("/payments/{pid}", summary="Reverse a payment (kept on record, no longer counted)")
+def delete_payment(pid: int, reason: str, c: Caller = Depends(writer)):
+    return receivables.reverse(pid, reason)
+
+
+@api.get("/receivables", summary="What each client owes, by days past due")
+def get_receivables(c: Caller = Depends(reader)):
+    return receivables.aging()
+
+
 # ---------------------------------------------------------------- emails (metadata)
 
 @api.get("/timekeepers", summary="People who record time (ids for time-entry user_id)")
@@ -480,6 +558,8 @@ def changes(since: str | None = Query(None, description="ISO 8601; omit for a fu
                                    ("matters", services.MATTER_SQL, "m", services.matter_out),
                                    ("time_entries", services.ENTRY_SQL, "t", services.entry_out),
                                    ("expenses", services.EXPENSE_SQL, "x", services.expense_out),
+                                   ("flat_fees", services.FEE_SQL, "x", services.fee_out),
+                                   ("payments", receivables.PAYMENT_SQL, "p", receivables.payment_out),
                                    ("invoices", services.INVOICE_SQL + " WHERE i.status!='draft'", "i", services.invoice_out)):
         rows = db.query(f"{sql} {'AND' if ' WHERE ' in sql[-30:] else 'WHERE'} {alias}.updated_at > ? AND {alias}.updated_at <= ? ORDER BY {alias}.updated_at, "
                         f"{alias}.id LIMIT ?", (s, mark, limit + 1))

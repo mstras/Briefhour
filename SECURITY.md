@@ -26,5 +26,6 @@ The **Settings → Security & compliance** panel checks most of these automatica
 - Idle and absolute session expiry, sessions ended on password, role or status changes, sign out everywhere, SameSite cookies plus a cross-site request check
 - Strict Content-Security-Policy (no inline scripts), HSTS, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `Cache-Control: no-store` on all data
 - Append-only, hash-chained audit trail with an integrity check
+- Calendar links are fetched over HTTPS only, never from private or local addresses (unless you allow it), and the checked address is the one connected to
 - Spreadsheet formula-injection protection in exports; size and type limits on uploads; parameterized SQL throughout; output escaped in the UI and invoices
 - API tokens stored only as SHA-256 hashes; webhook payloads signed with HMAC-SHA256; webhook secrets encrypted

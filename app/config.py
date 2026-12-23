@@ -129,6 +129,21 @@ def _v_color(v):
     return v
 
 
+def _v_days(v):
+    if not re.fullmatch(r"\d{1,3}", v) or int(v) > 365:
+        raise ValueError("Days until due is a number from 0 to 365.")
+    return str(int(v))
+
+
+def _v_pay_url(v):
+    from urllib.parse import urlsplit
+    u = urlsplit(re.sub(r"\{(number|amount)\}", "0", v))
+    if u.scheme != "https" or not u.hostname or u.username or any(c in v for c in ' "<>\\') or "{" in u.geturl() or len(v) > 500 \
+            or any(ord(c) < 33 for c in v) or "{" in v.split("/")[2]:
+        raise ValueError("Payment link must be an https:// address. It may contain {number} and {amount}.")
+    return v
+
+
 FIELDS = {
     # Microsoft 365 / Outlook.com
     "MS_SIGNIN_ENABLED": dict(section="microsoft", label="Offer Microsoft sign-in", default="1", check=_v_bool, kind="bool",
@@ -166,6 +181,10 @@ FIELDS = {
     "FIRM_EMAIL": dict(section="branding", label="Billing email", default="", check=_v_email, help="Printed on invoices."),
     "PAYMENT_TERMS": dict(section="branding", label="Payment terms", default="Due upon receipt", check=_plain(120),
                           help="Printed on invoices."),
+    "PAYMENT_DAYS": dict(section="branding", label="Days until a bill is due", default="30", check=_v_days, kind="int",
+                         help="Used to show what's overdue. If you set it, the due date is printed on new invoices."),
+    "PAYMENT_URL": dict(section="branding", label="Online payment link", default="", check=_v_pay_url,
+                        help="Your payment processor's page, printed on invoices. Can include {number} and {amount}."),
     "LAW_FIRM_ID": dict(section="branding", label="Law firm ID (LEDES)", default="", check=_plain(40),
                         help="Your firm's ID in clients' e-billing systems, used in LEDES files."),
     "IMAP_POLL_SECONDS": dict(section="firm", label="Check for new mail every (seconds)", default="120", check=_v_poll, kind="int",

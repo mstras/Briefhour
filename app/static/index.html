@@ -57,7 +57,7 @@
   </div>
   <div id="view-expenses" class="hidden">
     <div class="toolbar">
-      <select id="xClient"><option value="">All clients</option></select>
+      <select id="expClient"><option value="">All clients</option></select>
       <label><input type="checkbox" id="xUnbilled" checked> Unbilled only</label>
       <button id="xAdd">+ Add expense</button>
     </div>
@@ -69,7 +69,7 @@
       <select id="mDays" aria-label="Period"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
       <span id="mSummary" class="muted"></span>
     </div>
-    <p class="muted small">Email you sent to people outside the firm with no time logged, grouped by conversation and day. Time is estimated from length: check it before logging. Only you can see this list.</p>
+    <p class="muted small">Email you sent to people outside the firm, and client meetings from your calendar, with no time logged. Email time is estimated from length: check it before logging. Only you can see this list. <button class="linkbtn plain" id="calHint">Connect your calendar</button></p>
     <div id="mList"></div>
   </div>
   <div id="view-time">
@@ -105,17 +105,27 @@
 
 <!-- INVOICES -->
 <section id="tab-invoices" class="tab">
+  <div class="seg" id="invViews"><button data-view="list" class="on">Invoices</button><button data-view="owed">Owed</button></div>
+  <div id="iv-owed" class="hidden">
+    <div id="owedSummary" class="summary"></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Client</th><th class="num">Not yet due</th><th class="num">1–30 days late</th><th class="num">31–60</th><th class="num">61–90</th><th class="num">Over 90</th><th class="num">Total</th><th></th></tr></thead><tbody id="owedRows"></tbody></table></div>
+    <p class="muted small">Briefhour never emails clients. “Reminder” prepares the wording for you to check and send yourself.</p>
+  </div>
+  <div id="iv-list">
   <form id="invForm" class="card inline-form">
     <strong>Create invoice</strong>
     <select name="client_id" id="iClient" required></select>
     <select name="matter_id" id="iMatter"><option value="">All matters</option></select>
     <input type="date" name="start" required> <input type="date" name="end" required>
     <button>Create draft</button>
-    <span class="muted small">Gathers unbilled time and expenses. Nothing is final until you issue it.</span>
+    <span class="muted small">Gathers unbilled time, flat fees and expenses. Nothing is final until you issue it.</span>
   </form>
   <div id="draftBox" class="card hidden"></div>
-  <table class="grid"><thead><tr><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th></th></tr></thead>
-    <tbody id="invRows"></tbody></table>
+  <div class="toolbar"><select id="ivFilter" aria-label="Show"><option value="">All invoices</option><option value="open">Unpaid</option><option value="overdue">Overdue</option><option value="paid">Paid</option></select>
+    <button id="ivBulk" class="hidden"></button></div>
+  <div class="scroll"><table class="grid"><thead><tr><th></th><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th class="num">Balance</th><th></th></tr></thead>
+    <tbody id="invRows"></tbody></table></div>
+  </div>
 </section>
 
 <!-- SETTINGS -->
@@ -206,11 +216,67 @@
   <div id="timerList"></div>
 </dialog>
 
+<!-- payments -->
+<dialog id="payDlg">
+  <div class="dlg-head"><h3 id="payTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div id="payList"></div>
+  <form id="payForm">
+    <div class="row">
+      <label>Record <select name="kind"><option value="payment">Payment received</option><option value="writeoff">Write-off</option></select></label>
+      <label>Amount ($) <input type="number" name="amount" step="0.01" min="0.01" required></label>
+      <label>Date <input type="date" name="paid_date" required></label>
+    </div>
+    <div class="row payOnly">
+      <label>Method <select name="method"><option value="check">Check</option><option value="ach">ACH / bank transfer</option><option value="wire">Wire</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></label>
+      <label>Reference <input name="reference" maxlength="100" placeholder="Check or transaction no."></label>
+    </div>
+    <label>Note <input name="note" maxlength="500" placeholder="Optional; needed for a write-off"></label>
+    <p class="muted small payOnly">Record money received for this bill only. Never enter card or bank account numbers. Money paid in advance belongs in your trust account, which Briefhour doesn't track.</p>
+    <div class="actions"><button>Save</button></div>
+  </form>
+</dialog>
+
+<!-- reminder wording -->
+<dialog id="remDlg">
+  <div class="dlg-head"><h3>Reminder</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <label>To <input id="remTo" type="email" placeholder="No billing email on file for this client"></label>
+  <label>Subject <input id="remSubj"></label>
+  <label>Message <textarea id="remBody" rows="13"></textarea></label>
+  <div class="actions"><button class="ghost" id="remCopy">Copy message</button><button id="remOpen">Open in my email</button></div>
+</dialog>
+
+<!-- how a matter is billed -->
+<dialog id="mbillDlg">
+  <div class="dlg-head"><h3 id="mbillTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <label class="check"><input type="checkbox" id="mbFlat"> Time on this matter is covered by a flat fee</label>
+  <p class="muted small">You can still log hours, but they won't be billed. Leave this off to bill a flat fee and hourly time together.</p>
+  <h4>Flat fees</h4>
+  <div id="mbFees"></div>
+  <form id="feeForm" class="row">
+    <label>Description <input name="description" maxlength="500" placeholder="Estate plan, first half" required></label>
+    <label>Amount ($) <input type="number" name="amount" step="0.01" min="0.01" required></label>
+    <label>Bill from <input type="date" name="fee_date" required></label>
+    <button>Add fee</button>
+  </form>
+  <h4>Who pays</h4>
+  <p class="muted small">Split this matter's bills between several clients. Each gets their own numbered invoice for their share, showing the same work. Add each payer as a client first. Make sure every payer may see the narratives.</p>
+  <div id="mbSplit"></div>
+  <div class="row"><button class="ghost" id="mbAddPayer">+ Add a payer</button><span id="mbSum" class="small"></span></div>
+  <div class="actions"><button id="mbSave">Save</button></div>
+</dialog>
+
 <!-- client billing rules -->
 <dialog id="rulesDlg">
   <form method="dialog" id="rulesForm">
     <h3 id="rulesTitle">Billing rules</h3>
     <p class="muted small">From the client's outside counsel guidelines. Leave a limit blank to skip it. Checked on your server without AI.</p>
+    <details id="glBox"><summary>Fill in from the client's guidelines ✨</summary>
+      <p class="muted small">Your AI model reads the billing passages and suggests rules. The document isn't stored. Check every rule before saving.</p>
+      <div class="row"><input type="file" id="glFile" accept=".pdf,.docx,.txt,.md,application/pdf,text/plain" aria-label="Guidelines file"></div>
+      <textarea id="glText" rows="3" placeholder="…or paste the billing section here"></textarea>
+      <button type="button" class="ghost" id="glGo">Read guidelines</button>
+      <div id="glOut"></div>
+    </details>
     <div class="row">
       <label>Most hours in one entry <input type="number" name="max_h_entry" step="0.1" min="0.1" max="24"></label>
       <label>Most hours a day, per person <input type="number" name="max_h_day" step="0.1" min="0.1" max="24"></label>

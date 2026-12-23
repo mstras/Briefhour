@@ -185,7 +185,8 @@ def disconnect(mb: dict, revoke: bool = True) -> None:
     db.execute("UPDATE mailboxes SET google_refresh_token=NULL WHERE id=?", (mb["id"],))
     with _lock:
         _tokens.pop(mb["id"], None)
-    if revoke:
+    # Google revokes everything this person granted at once, so leave it while their calendar still uses it
+    if revoke and not db.query("SELECT 1 FROM calendar_sources WHERE user_id=? AND kind='google'", (mb["user_id"],), one=True):
         _revoke(rt)
 
 

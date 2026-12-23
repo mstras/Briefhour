@@ -16,15 +16,19 @@
 | **Privacy requests (erasure)** | GDPR Art. 17, whose 17(3)(b) and (e) exceptions cover legal obligations and legal claims; US state privacy laws with similar exceptions | "Erase…" on a client removes email content, dictation and sender rules, keeps the billing records the law requires, shows the date they can go, and logs the action |
 | **Data minimization** | GDPR Art. 5(1)(c); general privacy best practice | Retention schedule: email bodies purged after 90 days, raw dictation after 30, emails marked not billable after 30; audio deleted right after transcription; first sync limited to 14 days back |
 
+**Client trust funds are out of scope.** Briefhour records payments against issued invoices only. It has no trust ledger or reconciliation, so it doesn't meet Rule 1.15 trust-accounting requirements.
+
 ## 2. Retention schedule (defaults)
 
 | Record | Default | Setting | Why |
 |---|---|---|---|
-| Time entries, expenses, invoices (issued copies) | **7 years** from the work or issue date | `RETAIN_BILLING_YEARS` | Strictest common US rule; the ABA model is 5. **Never destroyed automatically:** they are listed in Settings and destroyed only when you type the cutoff date |
+| Time entries, expenses, flat fees, payments, invoices (issued copies) | **7 years** from the work or issue date | `RETAIN_BILLING_YEARS` | Strictest common US rule; the ABA model is 5. **Never destroyed automatically:** they are listed in Settings and destroyed only when you type the cutoff date |
 | Email body text (logged / not billable) | 90 days | `RETAIN_EMAIL_BODY_DAYS` | The time entry and email metadata are the billing record; the full body stays in your mail system |
 | Email body text (never reviewed) | 365 days | `RETAIN_UNREVIEWED_EMAIL_BODY_DAYS` | |
 | Emails marked "Not billable" | 30 days | `RETAIN_IGNORED_EMAIL_DAYS` | Not needed at all |
 | Raw dictation transcripts | 30 days | `RETAIN_DICTATION_DAYS` | The polished narrative is kept on the entry |
+| Calendar copies (client meetings only) | 100 days | — | Encrypted; needed only to find unlogged time |
+| Client guidelines documents | **not stored** | — | Read in memory to suggest billing rules |
 | Audio recordings | **not stored** | — | Deleted as soon as they are transcribed |
 | Webhook delivery log, API idempotency keys | 90 days | `RETAIN_OPERATIONAL_LOG_DAYS` | |
 | AI usage log (no content) | 365 days | `RETAIN_AI_LOG_DAYS` | |

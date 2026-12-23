@@ -52,7 +52,7 @@ function showTab(name) {
 async function loadClients() {
   clients = await api("/api/clients");
   const opts = clients.filter((c) => c.active).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
-  for (const id of ["#fClient", "#tClient", "#xClient"]) { const s = $(id), v = s.value; s.innerHTML = `<option value="">All clients</option>` + opts; s.value = v; }
+  for (const id of ["#fClient", "#tClient", "#expClient"]) { const s = $(id), v = s.value; s.innerHTML = `<option value="">All clients</option>` + opts; s.value = v; }
   const ic = $("#iClient"), v = ic.value; ic.innerHTML = opts; if (v) ic.value = v; fillMatters($("#iMatter"), ic.value, true);
 }
 const clientById = (id) => clients.find((c) => c.id == id);
@@ -349,13 +349,13 @@ let entries = [];
 async function loadEntries() {
   entries = await api("/api/entries?" + entryParams());
   $("#tCsv").href = "/api/entries.csv?" + entryParams();
-  const tt = entries.reduce((a, e) => a + e.tenths, 0), tc = entries.reduce((a, e) => a + e.amount_cents, 0);
+  const tt = entries.reduce((a, e) => a + e.tenths, 0), tc = entries.reduce((a, e) => a + (e.flat_fee ? 0 : e.amount_cents), 0);
   $("#tSummary").textContent = `${entries.length} entries · ${hrs(tt)} hours · ${money(tc)}`;
   $("#tRows").innerHTML = entries.map((e) => `<tr>
     <td>${esc(e.work_date)}</td>
     <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(e.user_name || "—")}</div>` : ""}</td>
     <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag ${e.invoice_status === "draft" ? "draft" : ""}">${e.invoice_status === "draft" ? "on a draft bill" : "#" + esc(e.invoice_number)}</span>` : ""}${issueTags(e.issues)}${e.email_subject ? `<div class="muted small">✉ ${esc(e.email_subject)}</div>` : ""}</td>
-    <td class="num">${hrs(e.tenths)}</td><td class="num">${money(e.amount_cents)}</td>
+    <td class="num">${hrs(e.tenths)}</td><td class="num">${e.flat_fee ? `<span class="tag" title="Worth ${money(e.amount_cents)} at the hourly rate">flat fee</span>` : money(e.amount_cents)}</td>
     <td class="num">${e.invoice_id || !(e.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button> <button class="linkbtn" data-del="${e.id}">✕</button>`}</td></tr>`).join("");
 }
 $("#tRows").addEventListener("click", async (ev) => {
@@ -434,11 +434,13 @@ function renderClients() {
           ${can("export") ? `<a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>` : ""}
           ${can("admin") ? `<button class="linkbtn" data-erase="${c.id}">Erase…</button>` : ""}
         </span></h3>
-      <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}${c.unbilled_expense_cents ? ` + ${money(c.unbilled_expense_cents)} expenses` : ""}
+      <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}${c.unbilled_fee_cents ? ` + ${money(c.unbilled_fee_cents)} flat fees` : ""}${c.unbilled_expense_cents ? ` + ${money(c.unbilled_expense_cents)} expenses` : ""}${c.owed_cents ? ` · Owes ${money(c.owed_cents)}${c.overdue_cents ? ` <span class="warn-text">(${money(c.overdue_cents)} overdue)</span>` : ""}` : ""}
         · ${ruleSummary(c)} ${can("clients.manage") ? `<button class="linkbtn plain" data-rules="${c.id}">${c.billing_rules ? "edit rules" : "set billing rules"}</button>` : ""}</div>
       <div class="cols">
         <div><strong class="small">Matters</strong>
           <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
+            ${m.flat_fee ? ' <span class="tag">flat fee</span>' : ""}${m.split.length ? ` <span class="tag">split ${m.split.length} ways</span>` : ""}
+            ${can("clients.manage") && can("invoices") ? `<button class="linkbtn plain" data-mbill="${m.id}">billing</button>` : ""}
             ${m.legal_hold ? ` <span class="tag none" title="${esc(m.legal_hold_reason || "")}">⚖ hold</span>` : ""}
             ${!can("legal_hold") ? "" : `<button class="linkbtn" style="color:var(--muted)" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button>`}</li>`).join("") || '<li class="muted">none</li>'}</ul>
           <form class="inline-form addMatter ${can("clients.manage") ? "" : "hidden"}"><input name="name" placeholder="Matter name" required><input name="number" placeholder="No." style="width:80px"><input name="rate" type="number" step="0.01" placeholder="Rate" style="width:80px"><button class="ghost">Add</button></form>
@@ -459,6 +461,7 @@ $("#clientCards").addEventListener("submit", async (ev) => {
 });
 $("#clientCards").addEventListener("click", async (ev) => {
   if (ev.target.dataset.rules) return openRules(+ev.target.dataset.rules);
+  if (ev.target.dataset.mbill) return openMatterBilling(+ev.target.dataset.mbill);
   const h = ev.target.closest("[data-hold]");
   if (h) {
     const on = h.dataset.on === "1";
@@ -489,14 +492,34 @@ function ruleSummary(c) {
   const n = ["max_tenths_entry", "max_tenths_day", "max_rate_cents", "min_words", "max_age_days", ...RULE_FLAGS].filter((k) => r[k]).length + (r.banned.length ? 1 : 0) + (r.excluded_expenses.length ? 1 : 0);
   return `${n} billing rule${n === 1 ? "" : "s"}${r.mode === "block" ? ", enforced" : ""}`;
 }
-function openRules(cid) {
-  const c = clientById(cid), r = c.billing_rules || {}, dlg = $("#rulesDlg"), f = $("#rulesForm");
-  $("#rulesTitle").textContent = `Billing rules: ${c.name}`;
+function fillRules(f, r) {
   f.max_h_entry.value = r.max_tenths_entry ? hrs(r.max_tenths_entry) : ""; f.max_h_day.value = r.max_tenths_day ? hrs(r.max_tenths_day) : "";
   f.max_rate.value = r.max_rate_cents ? (r.max_rate_cents / 100).toFixed(2) : ""; f.max_age_days.value = r.max_age_days || ""; f.min_words.value = r.min_words || "";
   for (const k of RULE_FLAGS) f[k].checked = !!r[k];
   f.banned.value = (r.banned || []).join(", "); f.excluded_expenses.value = (r.excluded_expenses || []).join(", ");
   f.mode.value = r.mode || "warn"; f.notes.value = r.notes || "";
+}
+const RULE_NAMES = { max_tenths_entry: "Most hours in one entry", max_tenths_day: "Most hours a day", max_rate_cents: "Highest rate", max_age_days: "Oldest work (days)", min_words: "Fewest words",
+  no_block_billing: "No block billing", no_vague: "No vague narratives", require_task_code: "Task code required", require_activity_code: "Activity code required", banned: "Not accepted", excluded_expenses: "Expense not paid", notes: "Other (kept as a note, not checked)" };
+$("#glGo").onclick = async () => {
+  const fd = new FormData(), file = $("#glFile").files[0], b = $("#glGo");
+  if (file) fd.append("file", file); else if ($("#glText").value.trim()) fd.append("text", $("#glText").value); else return toast("Choose a file or paste the text");
+  b.disabled = true; b.textContent = "Reading… this can take a minute"; $("#glOut").innerHTML = "";
+  const forClient = $("#rulesForm").dataset.cid;
+  try {
+    const r = await api("/api/ai/guidelines", { method: "POST", body: fd });
+    if ($("#rulesForm").dataset.cid !== forClient || !$("#rulesDlg").open) return;
+    if (!r.found.length) { $("#glOut").innerHTML = `<p class="muted small">No billing rules were found.</p>`; return; }
+    fillRules($("#rulesForm"), { ...r.rules, mode: $("#rulesForm").mode.value });
+    $("#glOut").innerHTML = `<p class="small"><strong>Filled in below, not saved yet.</strong> Compare each with the guidelines:</p><ul class="gl">${r.found.map((x) => `<li><b>${esc(RULE_NAMES[x.rule] || x.rule)}</b>${x.value === true ? "" : ": " + esc(x.value)}
+      <div class="muted small">“${esc(x.quote)}”</div>${x.found_in_text ? "" : '<div class="issue-line">⚠ This wording wasn\'t found in the document. Check it carefully.</div>'}</li>`).join("")}</ul>`;
+  } catch (err) { toast(err.message, 7000); } finally { b.disabled = false; b.textContent = "Read guidelines"; }
+};
+function openRules(cid) {
+  const c = clientById(cid), dlg = $("#rulesDlg"), f = $("#rulesForm");
+  $("#rulesTitle").textContent = `Billing rules: ${c.name}`; f.dataset.cid = cid;
+  $("#glBox").classList.toggle("hidden", !AI.enabled); $("#glBox").open = false; $("#glOut").innerHTML = ""; $("#glFile").value = ""; $("#glText").value = "";
+  fillRules(f, c.billing_rules || {});
   dlg.onclose = async () => {
     if (dlg.returnValue !== "ok") return;
     const n = (v, k = 1) => v ? Math.round(+v * k) : null, list = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
@@ -511,6 +534,52 @@ function openRules(cid) {
   dlg.returnValue = ""; dlg.showModal();
 }
 
+// ---------- how a matter is billed: flat fees and shared payers ----------
+let MB = null;
+const matterById = (id) => clients.flatMap((c) => c.matters).find((m) => m.id == id);
+async function openMatterBilling(mid) {
+  const m = matterById(mid), c = clientById(m.client_id);
+  MB = { mid, client: c, split: m.split.map((x) => ({ ...x })) };
+  $("#mbillTitle").textContent = `${c.name}: ${m.name}`; $("#mbFlat").checked = !!m.flat_fee; $("#feeForm").reset(); $("#feeForm").fee_date.value = today();
+  renderSplit(); await loadFees(); if (!$("#mbillDlg").open) $("#mbillDlg").showModal();
+}
+async function loadFees() {
+  const fees = await api("/api/fees?matter_id=" + MB.mid);
+  $("#mbFees").innerHTML = fees.length ? `<table class="grid">${fees.map((x) => `<tr><td>${esc(x.fee_date)}</td><td>${esc(x.description)}${x.invoice_number ? ` <span class="tag ${x.billed ? "" : "draft"}">${x.billed ? "#" + esc(x.invoice_number) : "on a draft bill"}</span>` : ""}</td>
+    <td class="num">${money(x.amount_cents)}</td><td class="num">${x.invoice_id ? "" : `<button class="linkbtn" data-fdel="${x.id}" aria-label="Delete">✕</button>`}</td></tr>`).join("")}</table>` : `<p class="muted small">None yet. For instalments, add one line for each with the date to bill it.</p>`;
+}
+$("#mbFees").onclick = async (ev) => {
+  const id = ev.target.dataset.fdel; if (!id || !confirm("Delete this flat fee?")) return;
+  try { await api("/api/fees/" + id, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); }
+  loadFees(); loadClients().then(renderClients);
+};
+$("#feeForm").onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target;
+  try { await api("/api/fees", { method: "POST", body: { matter_id: MB.mid, description: f.description.value, amount: +f.amount.value, fee_date: f.fee_date.value } }); f.reset(); f.fee_date.value = today(); toast("Flat fee added"); }
+  catch (err) { return toast(err.message, 5000); }
+  loadFees(); loadClients().then(renderClients);
+};
+function renderSplit() {
+  const opts = (v) => clients.filter((c) => c.active || c.id === v).map((c) => `<option value="${c.id}" ${c.id === v ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  $("#mbSplit").innerHTML = MB.split.map((p, i) => `<div class="row" data-i="${i}">${p.client_id === MB.client.id ? `<span class="payer">${esc(MB.client.name)}</span>` : `<select data-f="client" aria-label="Payer">${opts(p.client_id)}</select>`}
+    <label class="small"><input type="number" data-f="pct" min="0.01" max="99.99" step="0.01" value="${p.percent}" aria-label="Percent"> %</label>${p.client_id === MB.client.id ? "" : '<button class="linkbtn" data-rm aria-label="Remove payer">✕</button>'}</div>`).join("") || `<p class="small">${esc(MB.client.name)} pays all of it.</p>`;
+  const sum = MB.split.reduce((a, p) => a + Math.round((+p.percent || 0) * 100), 0) / 100;
+  $("#mbSum").innerHTML = MB.split.length ? `Total <b class="${sum === 100 ? "" : "warn-text"}">${sum}%</b>` : "";
+}
+$("#mbAddPayer").onclick = () => {
+  const used = new Set(MB.split.map((p) => p.client_id)); used.add(MB.client.id);
+  const next = clients.find((c) => c.active && !used.has(c.id)); if (!next) return toast("Add the other payer as a client first");
+  if (!MB.split.length) MB.split = [{ client_id: MB.client.id, percent: 50 }, { client_id: next.id, percent: 50 }]; else MB.split.push({ client_id: next.id, percent: 0 });
+  renderSplit();
+};
+$("#mbSplit").addEventListener("change", (ev) => { const p = MB.split[ev.target.closest("[data-i]").dataset.i]; if (ev.target.dataset.f === "pct") p.percent = +ev.target.value; else p.client_id = +ev.target.value; renderSplit(); });
+$("#mbSplit").addEventListener("click", (ev) => { if (ev.target.dataset.rm === undefined) return; MB.split.splice(+ev.target.closest("[data-i]").dataset.i, 1); if (MB.split.length === 1) MB.split = []; renderSplit(); });
+$("#mbSave").onclick = async () => {
+  try { await api(`/api/matters/${MB.mid}/billing`, { method: "PUT", body: { flat_fee: $("#mbFlat").checked, split: MB.split } }); $("#mbillDlg").close(); toast("Saved"); }
+  catch (err) { return toast(err.message, 6000); }
+  await loadClients(); renderClients();
+};
+
 // ---------- invoices tab ----------
 $("#iClient").onchange = () => fillMatters($("#iMatter"), $("#iClient").value, true);
 $("#invForm").start.value = firstOfMonth(); $("#invForm").end.value = today();
@@ -518,24 +587,95 @@ $("#invForm").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   try {
-    const { id } = await api("/api/invoices", { method: "POST", body: { client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, start: f.start.value, end: f.end.value } });
-    await loadInvoices(); loadClients(); openDraft(id);
+    const { id, left_out } = await api("/api/invoices", { method: "POST", body: { client_id: +f.client_id.value, matter_id: +f.matter_id.value || null, start: f.start.value, end: f.end.value } });
+    await loadInvoices(); loadClients(); openDraft(id); if (left_out.length) toast(`Left off: ${left_out.join(", ")}. Those matters have several payers, so choose the matter and bill it separately.`, 9000);
   } catch (err) { toast(err.message, 4000); }
 };
+let INVS = [], invView = "list";
+const payTag = (i) => ({ paid: '<span class="tag paid">Paid</span>', overdue: `<span class="tag none">${i.days_overdue} day${i.days_overdue === 1 ? "" : "s"} overdue</span>`, partial: '<span class="tag draft">Part paid</span>' })[i.payment_status] || "";
+$("#invViews").onclick = (ev) => { const v = ev.target.dataset.view; if (v) { invView = v; loadInvoices().catch(() => {}); } };
+$("#ivFilter").onchange = () => renderInvoices();
 async function loadInvoices() {
-  const rows = await api("/api/invoices");
-  $("#invRows").innerHTML = rows.map((i) => { const dr = i.status === "draft"; return `<tr class="${i.status === "void" ? "muted" : ""}">
-    <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td><td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}</div>` : ""}</td>
-    <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
-    <td class="num">${dr ? `<button data-draft="${i.id}">Review</button>` : `<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
-      <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
-      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}`}</td></tr>`; }).join("") || `<tr><td colspan="5" class="muted">No invoices yet.</td></tr>`;
+  $$("#invViews button").forEach((b) => b.classList.toggle("on", b.dataset.view === invView));
+  $("#iv-list").classList.toggle("hidden", invView !== "list"); $("#iv-owed").classList.toggle("hidden", invView !== "owed");
+  if (invView === "owed") return loadOwed();
+  INVS = await api("/api/invoices"); renderInvoices();
 }
+function renderInvoices() {
+  const want = $("#ivFilter").value;
+  const rows = INVS.filter((i) => !want || (want === "open" ? i.balance_cents > 0 : i.payment_status === want));
+  $("#invRows").innerHTML = rows.map((i) => { const dr = i.status === "draft", open = i.balance_cents > 0; return `<tr class="${i.status === "void" ? "muted" : ""}">
+    <td>${open ? `<input type="checkbox" data-pick="${i.id}" aria-label="Select invoice ${esc(i.number)}">` : ""}</td>
+    <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td>
+    <td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}${i.share_percent ? ` · ${i.share_percent}% share` : ""}</div>` : ""}</td>
+    <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
+    <td class="num">${i.status !== "issued" ? "" : `${money(i.balance_cents)}<div>${payTag(i)}</div>`}</td>
+    <td class="num">${dr ? `<button data-draft="${i.id}">Review</button>` : `${i.status === "issued" ? `<button class="${open ? "" : "ghost"}" data-pay="${i.id}">${open ? "Payment" : "Payments"}</button> ` : ""}<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
+      <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
+      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}`}</td></tr>`; }).join("") || `<tr><td colspan="7" class="muted">${want ? "None." : "No invoices yet."}</td></tr>`;
+  bulkBtn();
+}
+const picked = () => $$("[data-pick]:checked").map((x) => INVS.find((i) => i.id == x.dataset.pick));
+function bulkBtn() { const p = picked(); $("#ivBulk").classList.toggle("hidden", !p.length); $("#ivBulk").textContent = `Mark ${p.length} paid in full (${money(p.reduce((a, i) => a + i.balance_cents, 0))})`; }
+$("#invRows").addEventListener("change", bulkBtn);
+$("#ivBulk").onclick = async () => {
+  const p = picked(), day = prompt(`Record full payment of ${p.length} invoice(s), ${money(p.reduce((a, i) => a + i.balance_cents, 0))} in total.\n\nDate paid (YYYY-MM-DD):`, today());
+  if (!day) return;
+  try { await api("/api/payments", { method: "POST", body: { invoice_ids: p.map((i) => i.id), paid_date: day } }); toast("Payments recorded"); } catch (err) { toast(err.message, 6000); }
+  loadInvoices(); loadClients();
+};
+
+// ---------- payments ----------
+let PAY = null;
+async function openPay(id) {
+  PAY = INVS.find((i) => i.id == id); const list = await api("/api/payments?invoice_id=" + id), f = $("#payForm");
+  $("#payTitle").textContent = `Invoice ${PAY.number} · ${PAY.client_name}`;
+  $("#payList").innerHTML = `<p>Billed ${money(PAY.total_cents)} · <b>${money(PAY.balance_cents)} owed</b> · due ${esc(PAY.due_date)}</p>` + (list.length ? `<table class="grid">${list.map((p) => `<tr class="${p.reversed ? "muted struck" : ""}"><td>${esc(p.paid_date)}</td>
+    <td>${p.kind === "writeoff" ? "Write-off" : "Payment"}${p.method ? `, ${esc(p.method)}` : ""}${p.reference ? ` ${esc(p.reference)}` : ""}<div class="small muted">${esc([p.note, p.recorded_by && "by " + p.recorded_by, p.reversed && "Reversed: " + p.reverse_reason].filter(Boolean).join(" · "))}</div></td>
+    <td class="num amt">${money(p.amount_cents)}</td><td class="num">${p.reversed ? "" : `<button class="linkbtn" data-rev="${p.id}">Reverse</button>`}</td></tr>`).join("")}</table>` : "");
+  f.classList.toggle("hidden", PAY.balance_cents <= 0); f.reset(); f.amount.value = (PAY.balance_cents / 100).toFixed(2); f.amount.max = f.amount.value; f.paid_date.value = today(); payKind();
+  if (!$("#payDlg").open) $("#payDlg").showModal();
+}
+const payKind = () => { const w = $("#payForm").kind.value === "writeoff"; $$(".payOnly").forEach((x) => x.classList.toggle("hidden", w)); $("#payForm").note.required = w; };
+$("#payForm").kind.onchange = payKind;
+async function payDone(id) { await loadInvoices(); loadClients(); if ($("#payDlg").open) await openPay(id); }
+$("#payForm").onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target, w = f.kind.value === "writeoff", b = f.querySelector("button"); b.disabled = true;
+  try {
+    await api("/api/payments", { method: "POST", body: { invoice_ids: [PAY.id], amount: +f.amount.value, kind: f.kind.value, paid_date: f.paid_date.value, method: w ? null : f.method.value, reference: w ? null : f.reference.value, note: f.note.value || null } });
+    toast(w ? "Write-off recorded" : "Payment recorded"); await payDone(PAY.id);
+  } catch (err) { toast(err.message, 7000); } finally { b.disabled = false; }
+};
+$("#payList").onclick = async (ev) => {
+  const id = ev.target.dataset.rev; if (!id) return;
+  const reason = prompt("Reverse this? It stays on record but no longer counts.\n\nReason (e.g. check returned):"); if (!reason?.trim()) return;
+  try { await api(`/api/payments/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); await payDone(PAY.id); } catch (err) { toast(err.message, 5000); }
+};
+
+// ---------- owed ----------
+async function loadOwed() {
+  const a = await api("/api/receivables");
+  $("#owedSummary").innerHTML = a.clients.length ? `<b>${money(a.balance_cents)}</b> owed · <b class="${a.overdue_cents ? "warn-text" : ""}">${money(a.overdue_cents)}</b> overdue` : "";
+  $("#owedRows").innerHTML = a.clients.map((c) => `<tr><td>${esc(c.client_name)}<div class="muted small">${c.invoices} invoice${c.invoices === 1 ? "" : "s"}${c.reminded_at ? ` · reminded ${new Date(c.reminded_at).toLocaleDateString()}` : ""}</div></td>
+    ${a.buckets.map((b) => `<td class="num ${b !== "current" && c.buckets[b] ? "late" : ""}">${c.buckets[b] ? money(c.buckets[b]) : "–"}</td>`).join("")}<td class="num"><b>${money(c.balance_cents)}</b></td>
+    <td class="num"><a class="button ghost" target="_blank" href="/invoices/statement/${c.client_id}">Statement</a> ${c.overdue_cents ? `<button data-rem="${c.client_id}">Reminder</button>` : ""}</td></tr>`).join("")
+    + (a.clients.length ? `<tr class="total"><td>All clients</td>${a.buckets.map((b) => `<td class="num">${a.totals[b] ? money(a.totals[b]) : "–"}</td>`).join("")}<td class="num">${money(a.balance_cents)}</td><td></td></tr>` : `<tr><td colspan="8" class="muted">Nothing is owed.</td></tr>`);
+}
+let REM = null;
+$("#owedRows").onclick = async (ev) => {
+  const id = ev.target.dataset.rem; if (!id) return;
+  try { const r = await api(`/api/receivables/${id}/reminder`); REM = id; $("#remTo").value = r.to; $("#remSubj").value = r.subject; $("#remBody").value = r.body; $("#remDlg").showModal(); } catch (err) { toast(err.message, 5000); }
+};
+const reminded = async () => { try { await api(`/api/receivables/${REM}/reminded`, { method: "POST" }); } catch {} loadOwed().catch(() => {}); };
+$("#remCopy").onclick = async () => { try { await navigator.clipboard.writeText($("#remBody").value); toast("Copied"); reminded(); } catch { $("#remBody").select(); toast("Press Ctrl/⌘+C to copy"); } };
+$("#remOpen").onclick = () => { location.href = `mailto:${encodeURIComponent($("#remTo").value).replace(/%40/g, "@")}?subject=${encodeURIComponent($("#remSubj").value)}&body=${encodeURIComponent($("#remBody").value.replace(/\n/g, "\r\n"))}`; reminded(); };
 $("#invRows").addEventListener("click", async (ev) => {
   if (ev.target.dataset.draft) return openDraft(+ev.target.dataset.draft);
+  if (ev.target.dataset.pay) return openPay(+ev.target.dataset.pay).catch((err) => toast(err.message, 5000));
   const id = ev.target.dataset.void;
   if (!id) return;
-  const reason = prompt("Void this invoice? It stays on record marked VOID, and its time and expenses go back to unbilled.\n\nReason:");
+  const shared = INVS.find((i) => i.id == id)?.share_percent;
+  const reason = prompt((shared ? "Void this split bill? Every payer's invoice for it is voided together. They stay" : "Void this invoice? It stays") + " on record marked VOID, and its time and expenses go back to unbilled.\n\nReason:");
   if (reason === null) return;
   try { await api(`/api/invoices/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); }
   loadInvoices(); loadClients();
@@ -561,6 +701,8 @@ function renderDraft() {
       <td><input type="checkbox" data-f="no_charge" aria-label="No charge" ${l.no_charge ? "checked" : ""}></td>
       <td class="num">${l.amount_cents < Math.round(+l.worked_amount * 100) ? `<s class="muted small">${money(Math.round(+l.worked_amount * 100))}</s><br>` : ""}${l.no_charge ? "No charge" : money(l.amount_cents)}</td>
       <td class="num"><button class="linkbtn plain" data-off="${l.id}" title="Leave unbilled for a later bill">Hold back</button></td></tr>`).join("")}
+    ${d.flat_fees.map((x) => `<tr><td>${esc(x.fee_date)}${x.matter_name ? `<div class="muted small">${esc(x.matter_name)}</div>` : ""}</td><td></td><td>${esc(x.description)} <span class="muted small">Flat fee</span></td><td></td><td></td><td></td>
+      <td class="num">${money(x.amount_cents)}</td><td class="num"><button class="linkbtn plain" data-offf="${x.id}" title="Leave unbilled for a later bill">Hold back</button></td></tr>`).join("")}
     ${d.expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td></td><td>${esc(x.description)} <span class="muted small">${esc(x.category)}</span>${issueTags(iss.expenses[x.id])}</td><td></td><td></td><td></td>
       <td class="num">${money(x.amount_cents)}</td><td class="num"><button class="linkbtn plain" data-offx="${x.id}" title="Leave unbilled for a later bill">Hold back</button></td></tr>`).join("")}
     </tbody></table></div>
@@ -569,6 +711,7 @@ function renderDraft() {
         <label>Shown as <input id="dfNote" maxlength="200" placeholder="Courtesy discount" value="${esc(d.discount_note || "")}"></label></div>
       <div class="draft-total">Fees ${money(d.fees_cents)}${d.expenses_cents ? ` + expenses ${money(d.expenses_cents)}` : ""}${d.discount_cents ? ` − discount ${money(d.discount_cents)}` : ""}<strong>${money(d.total_cents)}</strong></div>
     </div>
+    ${d.split.length ? `<div class="split-box"><b>Split between ${d.split.length} payers.</b> Issuing creates one invoice for each: ${d.split.map((p) => `${esc(p.client_name)} ${p.percent}% (${money(p.amount_cents)})`).join(" · ")}</div>` : ""}
     <div class="actions"><button class="danger" id="dfDiscard">Discard draft</button><a class="button ghost" target="_blank" href="/invoices/${d.id}.html">Preview</a><button id="dfIssue">Issue bill</button></div>`;
 }
 async function draftSave(body) {
@@ -587,6 +730,7 @@ $("#draftBox").addEventListener("click", async (ev) => {
   const t = ev.target;
   if (t.id === "dfClose") { DRAFT = null; $("#draftBox").classList.add("hidden"); return; }
   if (t.dataset.off) return draftSave({ remove_entries: [+t.dataset.off] });
+  if (t.dataset.offf) return draftSave({ remove_fees: [+t.dataset.offf] });
   if (t.dataset.offx) return draftSave({ remove_expenses: [+t.dataset.offx] });
   if (t.id === "dfDiscard") {
     if (!confirm("Discard this draft? Its time and expenses go back to unbilled, and any write-downs are lost.")) return;
@@ -597,9 +741,9 @@ $("#draftBox").addEventListener("click", async (ev) => {
     if (DRAFT.issues.mode === "block" && DRAFT.issues.count) {
       override = prompt(`${DRAFT.issues.count} line problem(s) break this client's billing rules.\n\nTo issue the bill anyway, give a reason (kept in the audit trail):`);
       if (!override?.trim()) return;
-    } else if (!confirm(`Issue this bill for ${money(DRAFT.total_cents)}? It gets its number and can't be edited after this.`)) return;
+    } else if (!confirm(DRAFT.split.length ? `Issue ${DRAFT.split.length} invoices totalling ${money(DRAFT.total_cents)}? They get their numbers and can't be edited after this.` : `Issue this bill for ${money(DRAFT.total_cents)}? It gets its number and can't be edited after this.`)) return;
     const id = DRAFT.id;
-    try { const r = await api(`/api/invoices/${id}/issue`, { method: "POST", body: { override } }); toast(`Invoice ${r.number} issued`, 4000); }
+    try { const r = await api(`/api/invoices/${id}/issue`, { method: "POST", body: { override } }); toast(`Invoice${r.issued.length > 1 ? "s" : ""} ${r.issued.map((x) => x.number).join(", ")} issued`, 5000); }
     catch (err) { toast(err.message, 6000); return openDraft(id); }
   } else return;
   DRAFT = null; $("#draftBox").classList.add("hidden"); loadInvoices(); loadClients();
@@ -607,9 +751,9 @@ $("#draftBox").addEventListener("click", async (ev) => {
 
 // ---------- expenses ----------
 let expenses = [], EXP_CODES = {};
-["#xClient", "#xUnbilled"].forEach((q) => $(q).addEventListener("change", loadExpenses));
+["#expClient", "#xUnbilled"].forEach((q) => $(q).addEventListener("change", loadExpenses));
 async function loadExpenses() {
-  const p = new URLSearchParams(); if ($("#xUnbilled").checked) p.set("unbilled", "true"); if ($("#xClient").value) p.set("client_id", $("#xClient").value);
+  const p = new URLSearchParams(); if ($("#xUnbilled").checked) p.set("unbilled", "true"); if ($("#expClient").value) p.set("client_id", $("#expClient").value);
   const r = await api("/api/expenses?" + p); expenses = r.expenses; EXP_CODES = r.codes;
   $("#xSummary").textContent = `${expenses.length} expense${expenses.length === 1 ? "" : "s"} · ${money(expenses.reduce((a, x) => a + x.amount_cents, 0))}`;
   $("#xRows").innerHTML = expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td>${esc(x.client_name)}${x.matter_name ? `<div class="muted small">${esc(x.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(x.user_name || "—")}</div>` : ""}</td>
@@ -626,7 +770,7 @@ $("#xAdd").onclick = () => editExpense(null);
 function editExpense(x) {
   const dlg = $("#expDlg"), f = $("#expForm");
   $("#expTitle").textContent = x ? "Edit expense" : "Add expense";
-  f.client_id.innerHTML = clientOptions(x?.client_id || $("#xClient").value); fillMatters(f.matter_id, f.client_id.value, false, x?.matter_id || "");
+  f.client_id.innerHTML = clientOptions(x?.client_id || $("#expClient").value); fillMatters(f.matter_id, f.client_id.value, false, x?.matter_id || "");
   f.client_id.onchange = () => fillMatters(f.matter_id, f.client_id.value);
   f.code.innerHTML = Object.entries(EXP_CODES).map(([k, v]) => `<option value="${esc(k)}">${esc(v)} (${esc(k)})</option>`).join(""); f.code.value = x?.code || "E112";
   f.expense_date.value = x?.expense_date || today(); f.description.value = x?.description || ""; f.quantity.value = x?.quantity ?? 1; f.unit.value = x ? (x.unit_cents / 100).toFixed(2) : "";
@@ -649,16 +793,18 @@ async function loadMissedCount() {
   try { const r = await api("/api/missed?" + new URLSearchParams({ days: 7, tz: TZ }), { bg: true }); $("#missedTab").innerHTML = `Missed time${r.items.length ? ` <span class="badge">${r.items.length}</span>` : ""}`; } catch {}
 }
 $("#mDays").onchange = loadMissed;
+$("#calHint").onclick = async () => { showTab("settings"); setTimeout(() => $("#calCard")?.scrollIntoView({ behavior: "smooth" }), 600); };
 async function loadMissed() {
+  api("/api/calendar", { bg: true }).then((c) => { $("#calHint").classList.toggle("hidden", c.connected && !c.last_error); $("#calHint").textContent = c.last_error ? "Calendar needs attention" : "Connect your calendar"; }).catch(() => {});
   const r = await api("/api/missed?" + new URLSearchParams({ days: $("#mDays").value, tz: TZ })); missed = r.items;
   $("#mSummary").textContent = missed.length ? `${missed.length} to check · about ${hrs(r.tenths)} hours` : "";
   let day = "";
   $("#mList").innerHTML = missed.map((g, i) => `${g.date !== day ? `<h4 class="mday">${new Date((day = g.date) + "T12:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h4>` : ""}
-    <div class="card missed" data-i="${i}"><div class="mhead"><strong>${esc(g.subject)}</strong><span class="muted small">to ${esc(g.to)}${g.count > 1 ? ` · ${g.count} emails` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged on this conversation` : ""}</span></div>
+    <div class="card missed" data-i="${i}"><div class="mhead"><strong>${esc(g.subject)}</strong><span class="muted small">${g.kind === "meeting" ? `📅 ${new Date(g.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}–${new Date(g.end).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${g.to ? ` with ${esc(g.to)}` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged for this client that day` : ""}` : `✉ to ${esc(g.to)}${g.count > 1 ? ` · ${g.count} emails` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged on this conversation` : ""}`}</span></div>
       <div class="row"><select data-f="client" aria-label="Client">${clientOptions(g.client_id)}</select><select data-f="matter" aria-label="Matter"></select>
         <label class="muted small">Hours <input data-f="hours" type="number" step="0.1" min="0.1" max="24" value="${hrs(g.tenths)}"></label></div>
       <textarea data-f="narr" rows="2" aria-label="Narrative">${esc(g.narrative)}</textarea>
-      <div class="actions"><button class="ghost" data-a="skip">Not billable</button><button data-a="log">Log time</button></div></div>`).join("") || `<div class="card muted">Nothing missed. Every email you sent in this period is logged or marked not billable.</div>`;
+      <div class="actions"><button class="ghost" data-a="skip">Not billable</button><button data-a="log">Log time</button></div></div>`).join("") || `<div class="card muted">Nothing missed. Everything found in this period is logged or marked not billable.</div>`;
   $$(".missed").forEach((el) => fillMatters($('[data-f="matter"]', el), missed[el.dataset.i].client_id, false, missed[el.dataset.i].matter_id || ""));
 }
 $("#mList").addEventListener("change", (ev) => { if (ev.target.dataset.f === "client") fillMatters($('[data-f="matter"]', ev.target.closest(".missed")), ev.target.value); });
@@ -668,8 +814,8 @@ $("#mList").addEventListener("click", async (ev) => {
   if (a === "log" && !v("client")) return toast("Pick a client first");
   $$("button", el).forEach((b) => (b.disabled = true));
   try {
-    if (a === "skip") await api("/api/missed/dismiss", { method: "POST", body: { email_ids: g.email_ids } });
-    else savedMsg(`Logged ${v("hours")}h`, await api("/api/missed/log", { method: "POST", body: { email_ids: g.email_ids, client_id: +v("client"), matter_id: +v("matter") || null, work_date: g.date, tenths: Math.round(+v("hours") * 10), narrative: v("narr") } }));
+    if (a === "skip") await api("/api/missed/dismiss", { method: "POST", body: g.kind === "meeting" ? { event_id: g.event_id } : { email_ids: g.email_ids } });
+    else savedMsg(`Logged ${v("hours")}h`, await api("/api/missed/log", { method: "POST", body: { email_ids: g.email_ids, event_id: g.event_id || null, client_id: +v("client"), matter_id: +v("matter") || null, work_date: g.date, tenths: Math.round(+v("hours") * 10), narrative: v("narr") } }));
     el.remove(); loadMissedCount(); loadClients(); if (!$(".missed")) loadMissed();
   } catch (err) { toast(err.message, 5000); $$("button", el).forEach((b) => (b.disabled = false)); }
 });
@@ -787,6 +933,7 @@ async function loadSettings() {
       <div id="msBox" style="margin-top:8px"></div>
       <div id="gBox" style="margin-top:8px"></div>
     </div>` : ""}
+    ${can("inbox") ? '<div class="card" id="calCard"></div>' : ""}
     ${can("inbox") ? `<div class="card"><h2>Folder → client mapping</h2>${dl([
       ["Pattern", `<code>${esc(s.folders.pattern)}</code>`],
       ["Unknown names", s.folders.auto_create ? "Create the client / matter automatically" : "Ignore (map manually)"]])}
@@ -801,7 +948,7 @@ async function loadSettings() {
       ...(a.disabled_reason ? [["Status", `<span class="warn-text">${esc(a.disabled_reason)}</span>`]] : [])])}
       <button class="ghost" data-open-ai-policy>Read the AI data policy</button>
     </div>`;
-  initAccount(ms);
+  initAccount(ms); initCalendar().catch(() => {});
   if (!can("export") && !can("admin")) return;
   $("#settingsBody").insertAdjacentHTML("beforeend", `
     <div class="card" id="expCard"><h2>Export</h2>
@@ -1048,6 +1195,26 @@ async function initMailbox() {
   };
 }
 
+let calPoll = null;
+async function initCalendar() {
+  clearTimeout(calPoll); const card = $("#calCard"); if (!card) return;
+  const c = await api("/api/calendar"), ms = c.microsoft;
+  card.innerHTML = `<h2>My calendar ${c.connected ? '<span class="ok-text small">● connected</span>' : ""}</h2>
+    <p class="small muted">Read-only, used to find client meetings with no time logged. Only past meetings from the last 90 days with people outside the firm, or that name a client, are kept. Private, declined and all-day items are skipped. Only you see them.</p>
+    ${c.connected ? `<div>${esc({ microsoft: "Microsoft 365 / Outlook.com", google: "Google Calendar", ics: "Calendar link" }[c.kind])}${c.label && c.kind !== "microsoft" ? ` · ${esc(c.label)}` : ""} <span class="muted small">${c.last_run ? "checked " + new Date(c.last_run).toLocaleString() : ""}</span></div>
+      ${c.last_error ? `<div class="issue-line">⚠ ${esc(c.last_error)}</div>` : ""}<div class="row" style="margin-top:8px"><button class="ghost" id="calSync">Check now</button><button class="ghost" id="calOff">Disconnect</button></div>`
+    : ms.state === "pending" ? `<p>Open <a href="${esc(ms.verification_uri)}" target="_blank" rel="noopener">${esc(ms.verification_uri)}</a> and enter <code class="copyable">${esc(ms.user_code)}</code></p><p class="muted small">Waiting for you to finish signing in…</p>`
+    : `${ms.state === "error" ? `<div class="issue-line">⚠ ${esc(ms.error)}</div>` : ""}<div class="row">${ms.available ? '<button class="ghost" id="calMs">Connect Microsoft calendar</button>' : ""}${c.google.available ? '<button class="ghost" id="calG">Connect Google Calendar</button>' : ""}</div>
+      <form id="calLink" class="row" style="margin-top:8px"><input name="url" type="text" placeholder="Or paste a private calendar link (https://….ics)" autocomplete="off" required style="flex:1;min-width:220px"><button class="ghost">Connect link</button></form>
+      <div class="small muted">Outlook: Settings → Calendar → Shared calendars → Publish, “Can view all details”, copy the ICS link. Google: calendar settings → “Secret address in iCal format”. Anyone with that link can read the calendar, so keep it private; Briefhour stores it encrypted.</div>`}`;
+  const run = async (fn, busy) => { if (busy) busy.disabled = true; try { await fn(); } catch (err) { toast(err.message, 7000); } initCalendar().catch(() => {}); };
+  $("#calSync")?.addEventListener("click", (e) => run(() => api("/api/calendar/sync", { method: "POST" }), e.target));
+  $("#calOff")?.addEventListener("click", () => { if (confirm("Disconnect your calendar? Meetings you haven't logged are removed from Missed time.")) run(() => api("/api/calendar", { method: "DELETE" })); });
+  $("#calMs")?.addEventListener("click", (e) => run(() => api("/api/calendar/microsoft", { method: "POST" }), e.target));
+  $("#calG")?.addEventListener("click", async () => { try { location.assign((await api("/api/calendar/google", { method: "POST" })).url); } catch (err) { toast(err.message, 7000); } });
+  $("#calLink")?.addEventListener("submit", (e) => { e.preventDefault(); const b = e.target.querySelector("button"); b.textContent = "Checking…"; run(() => api("/api/calendar/link", { method: "POST", body: { url: e.target.url.value } }), b); });
+  if (ms.state === "pending" && !c.connected) calPoll = setTimeout(() => initCalendar().catch(() => {}), 4000);
+}
 function saveMailbox(f) {
   const body = { auth: f.auth.value, host: f.host.value, port: +f.port.value || 993, username: f.username.value, folders_mode: f.folders_mode.value || "auto",
     since_days: +f.since_days.value || 14, active: f.active.checked, ...(f.password.value ? { password: f.password.value } : {}) };
@@ -1069,7 +1236,7 @@ function renderOAuth(m, f) {
     try { await saveMailbox(f); const r = await api("/api/oauth/google/start", { method: "POST" }); location.assign(r.url); }
     catch (err) { toast(err.message, 6000); }
   });
-  $("#gDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Google account? Briefhour's access is also revoked at Google.")) { await api("/api/oauth/google/disconnect", { method: "POST" }); initMailbox(); } });
+  $("#gDisc")?.addEventListener("click", async () => { if (confirm("Disconnect your Google account? Briefhour's access is also revoked at Google, unless your calendar still uses it.")) { await api("/api/oauth/google/disconnect", { method: "POST" }); initMailbox(); } });
 }
 
 // ---------- users (admin) ----------
@@ -1099,7 +1266,7 @@ async function initBranding() {
         <input name="BRAND_COLOR" value="${esc(F.BRAND_COLOR.value || "")}" placeholder="#00463c" maxlength="7" style="max-width:120px">
         <button type="button" class="ghost" id="brandColorReset">Default</button></div>
         <div class="small muted">${esc(F.BRAND_COLOR.help)} It must be dark enough for white text on buttons.</div></div>
-      ${txt("FIRM_ADDRESS")}${txt("FIRM_PHONE")}${txt("FIRM_EMAIL")}${txt("PAYMENT_TERMS")}${txt("LAW_FIRM_ID")}
+      ${txt("FIRM_ADDRESS")}${txt("FIRM_PHONE")}${txt("FIRM_EMAIL")}${txt("PAYMENT_TERMS")}${txt("PAYMENT_DAYS", 'type="number" min="0" max="365"')}${txt("PAYMENT_URL")}${txt("LAW_FIRM_ID")}
       <span></span><div><button>Save</button></div>
     </form>`;
   const f = $("#brandForm");
@@ -1437,13 +1604,13 @@ fetch("/api/branding").then((r) => r.ok ? r.json() : null).then((b) => b && appl
 
 // back from Google sign-in: show the outcome once, then tidy the address bar
 const OAUTH_BACK = (() => {
-  const q = new URLSearchParams(location.search), ok = q.get("google") === "connected", err = q.get("google_error");
+  const q = new URLSearchParams(location.search), cal = q.get("google") === "calendar", ok = cal || q.get("google") === "connected", err = q.get("google_error");
   if (!ok && !err) return null;
   history.replaceState(null, "", location.pathname + location.hash);
-  return { ok, err };
+  return { ok, err, cal };
 })();
 boot().then(() => {
   if (!OAUTH_BACK) return;
-  if (OAUTH_BACK.ok) toast("Google account connected — use Sync to import mail", 5000); else toast(OAUTH_BACK.err, 8000);
+  if (OAUTH_BACK.ok) toast(OAUTH_BACK.cal ? "Google Calendar connected" : "Google account connected — use Sync to import mail", 5000); else toast(OAUTH_BACK.err, 8000);
   if (can("inbox")) showTab("settings");
 }).catch(() => { if (OAUTH_BACK?.err) toast(OAUTH_BACK.err, 8000); });

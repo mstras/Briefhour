@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0 — 2026-12-23
+
+Getting paid: payments, overdue bills, flat fees and shared bills. Missed time now covers meetings.
+
+### Upgrading from 0.4.0
+Make an encrypted backup, then pull and restart. The database is updated on first start.
+- **Every invoice you've already issued starts as unpaid.** On the Invoices tab, tick the ones already paid and press
+  **Mark paid in full**. No reminders are ever sent automatically.
+- Calendars are optional. For Microsoft or Google sign-in, an administrator first adds the calendar permission (see the
+  README). A private calendar link needs no setup.
+
+### Fixed
+- **Settings → Export: the client picker was empty in 0.4.0**, so an export couldn't be limited to one client. If you made
+  an export in 0.4.0 meant for a single client, check what it contains before sharing it. "Client data export" on the
+  Clients tab was not affected
+
+### Added
+- **Payments:** full, partial and several at once; write-offs; reversals that stay on record
+- **Owed:** each client's balance by days late, printable statements, and reminder wording to send from your own email
+- **Payment link and due date** on invoices, set under Firm & branding
+- **Flat fees:** single or in instalments, with time on the matter kept but not billed hourly
+- **Shared bills:** split a matter between payers by percentage, with a numbered invoice for each
+- **Meetings in Missed time** from Microsoft, Google or a private calendar link
+- **Read guidelines:** suggest a client's billing rules from their guidelines document, for you to check (needs AI)
+- API: payments, flat fees, receivables; balances on invoices; new webhook events and export tables
+
+### Behavior to know about
+- An invoice with payments can't be voided until they're reversed
+- A bill for all of a client's matters leaves out matters shared between payers, and says so. Bill those separately
+- Exports have new `flat_fees` and `payments` tables, and invoice lines can include `flat_fee` and `split_adjustment` rows
+
 ## 0.4.0 — 2026-12-23
 
 PointOne is now **Briefhour**, with a new logo, and gains missed time, timers, expenses, draft bills and client billing rules.

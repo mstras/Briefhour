@@ -246,3 +246,17 @@ dialog { max-height: 92vh; overflow: auto; }
 @media (max-width: 760px) { header .brand-name { display: none; } }
 #rulesForm .row { align-items: flex-end; } .missed .row { align-items: center; }
 @media (max-width: 1100px) { #syncStatus { display: none; } .ai-badge { white-space: nowrap; } }
+
+/* payments, owed, matter billing, guidelines */
+.tag.paid { background: var(--accent-soft); color: var(--accent); }
+.struck .amt { text-decoration: line-through; }
+td.late { color: var(--warn); } tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
+.split-box { background: var(--accent-soft); border-radius: 8px; padding: 9px 11px; margin-top: 12px; }
+#mbSplit .row { align-items: center; margin-bottom: 6px; } #mbSplit .payer, #mbSplit select { flex: 1; min-width: 160px; font-weight: 600; } #mbSplit input { width: 84px; }
+#mbillDlg h4 { margin: 18px 0 6px; } #feeForm { align-items: flex-end; } #feeForm label:first-child { flex: 2; }
+#mbillDlg, #remDlg, #payDlg { width: min(620px, 94vw); } #remDlg label, #payForm label { display: grid; gap: 3px; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+#glBox { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin-bottom: 12px; } #glBox summary { cursor: pointer; font-weight: 600; } #glText { width: 100%; margin: 6px 0; }
+ul.gl { padding-left: 18px; max-height: 260px; overflow: auto; } ul.gl li { margin-bottom: 8px; }
+#mbSplit label { display: flex; align-items: center; gap: 5px; margin: 0; flex: none; color: var(--ink); } #mbSplit label input { display: inline-block; margin: 0; }
+#invRows td:nth-child(2), #owedRows .num, .nw { white-space: nowrap; }
+@media (max-width: 760px) { #tab-invoices table.grid { min-width: 720px; } #mbillDlg table.grid td:first-child, #payDlg table.grid td:first-child { white-space: nowrap; } }

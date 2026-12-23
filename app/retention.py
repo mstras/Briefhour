@@ -8,6 +8,7 @@ Nothing under legal hold is ever purged or erased. Billing records past their re
 automatically — they are listed as eligible and destroyed only when a person confirms.
 """
 import datetime as dt
+import json
 import logging
 import os
 import threading
@@ -78,6 +79,9 @@ def _plan(p: dict) -> list[tuple[str, str, str, list]]:
                       f"DELETE FROM emails WHERE id IN (SELECT e.id FROM emails e WHERE e.status='ignored' AND e.sent_at < ? "
                       f"AND {h} AND NOT EXISTS (SELECT 1 FROM time_entries t WHERE t.email_id=e.id))",
                       [_cut(p["ignored_email_days"])]))
+    hc = _HOLD.format(a="e")   # calendar copies are re-read for 90 days, so keep them slightly longer than that
+    steps.append(("calendar copies", f"SELECT COUNT(*) FROM calendar_events e WHERE e.end_at < ? AND {hc}",
+                  f"DELETE FROM calendar_events WHERE id IN (SELECT e.id FROM calendar_events e WHERE e.end_at < ? AND {hc})", [_cut(100)]))
     if p["dictation_days"] > 0:
         ht = _HOLD.format(a="t")
         steps.append(("raw dictation transcripts",
@@ -135,7 +139,9 @@ def billing_eligible(p: dict | None = None) -> dict:
     expenses = db.query(f"SELECT COUNT(*) n FROM expenses x WHERE x.expense_date < ? AND {hx} AND "
                         f"(x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?))",
                         (cut, cut), one=True)["n"]
-    return {"cutoff": cut, "time_entries": entries, "invoices": invoices, "expenses": expenses}
+    fees = db.query(f"SELECT COUNT(*) n FROM fees x WHERE x.fee_date < ? AND {hx} AND "
+                    f"(x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?))", (cut, cut), one=True)["n"]
+    return {"cutoff": cut, "time_entries": entries, "invoices": invoices, "expenses": expenses, "flat_fees": fees}
 
 
 def destroy_expired_billing(confirm: str, actor: str | None = None) -> dict:
@@ -154,9 +160,13 @@ def destroy_expired_billing(confirm: str, actor: str | None = None) -> dict:
         hx = _HOLD.format(a="x")
         conn.execute(f"DELETE FROM expenses WHERE id IN (SELECT x.id FROM expenses x WHERE x.expense_date < ? AND {hx} "
                      f"AND (x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?)))", (cut, cut))
+        conn.execute(f"DELETE FROM fees WHERE id IN (SELECT x.id FROM fees x WHERE x.fee_date < ? AND {hx} "
+                     f"AND (x.invoice_id IS NULL OR x.invoice_id IN (SELECT id FROM invoices WHERE issued_date < ?)))", (cut, cut))
+        # payments go with their invoice
         conn.execute(f"DELETE FROM invoices WHERE id IN (SELECT i.id FROM invoices i WHERE i.issued_date < ? AND {hi} "
                      f"AND NOT EXISTS (SELECT 1 FROM time_entries t WHERE t.invoice_id=i.id) "
-                     f"AND NOT EXISTS (SELECT 1 FROM expenses x WHERE x.invoice_id=i.id))", (cut,))
+                     f"AND NOT EXISTS (SELECT 1 FROM expenses x WHERE x.invoice_id=i.id) "
+                     f"AND NOT EXISTS (SELECT 1 FROM fees x WHERE x.invoice_id=i.id))", (cut,))
         conn.commit()
     finally:
         conn.close()
@@ -196,11 +206,13 @@ def erase_client(cid: int, dry_run: bool = True, actor: str | None = None) -> di
         "kept_billing_entries": db.query("SELECT COUNT(*) n FROM time_entries WHERE client_id=?", (cid,), one=True)["n"],
         "kept_invoices": db.query("SELECT COUNT(*) n FROM invoices WHERE client_id=?", (cid,), one=True)["n"],
         "kept_expenses": db.query("SELECT COUNT(*) n FROM expenses WHERE client_id=?", (cid,), one=True)["n"],
+        "kept_flat_fees": db.query("SELECT COUNT(*) n FROM fees WHERE client_id=?", (cid,), one=True)["n"],
+        "calendar_copies_deleted": db.query("SELECT COUNT(*) n FROM calendar_events WHERE client_id=?", (cid,), one=True)["n"],
         "kept_until": None,
     }
     last = db.query("SELECT MAX(d) d FROM (SELECT MAX(work_date) d FROM time_entries WHERE client_id=? "
                     "UNION SELECT MAX(issued_date) FROM invoices WHERE client_id=? "
-                    "UNION SELECT MAX(expense_date) FROM expenses WHERE client_id=?)", (cid, cid, cid), one=True)["d"]
+                    "UNION SELECT MAX(expense_date) FROM expenses WHERE client_id=? UNION SELECT MAX(fee_date) FROM fees WHERE client_id=?)", (cid,) * 4, one=True)["d"]
     if last:
         y = policy()["billing_years"]
         ld = dt.date.fromisoformat(last)
@@ -218,8 +230,10 @@ def erase_client(cid: int, dry_run: bool = True, actor: str | None = None) -> di
         conn.execute("UPDATE time_entries SET dictation_raw=NULL WHERE client_id=?", (cid,))
         conn.execute("DELETE FROM match_rules WHERE client_id=?", (cid,))
         conn.execute("DELETE FROM timers WHERE client_id=?", (cid,))
+        conn.execute("DELETE FROM calendar_events WHERE client_id=?", (cid,))
         conn.execute("UPDATE folders SET client_id=NULL, matter_id=NULL, map_source=NULL WHERE client_id=?", (cid,))
-        if not plan["kept_billing_entries"] and not plan["kept_invoices"] and not plan["kept_expenses"]:
+        if not plan["kept_billing_entries"] and not plan["kept_invoices"] and not plan["kept_expenses"] and not plan["kept_flat_fees"] \
+                and not any(s["client_id"] == cid for m in db.query("SELECT split FROM matters WHERE split IS NOT NULL") for s in json.loads(m["split"])):
             conn.execute("DELETE FROM matters WHERE client_id=?", (cid,))
             conn.execute("DELETE FROM clients WHERE id=?", (cid,))
             plan["client_record_deleted"] = True

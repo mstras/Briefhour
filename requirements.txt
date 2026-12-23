@@ -9,3 +9,6 @@ openpyxl==3.1.*
 cryptography>=44,<52
 qrcode==8.*
 tzdata
+icalendar==6.*
+recurring-ical-events==3.*
+pypdf>=7.2,<8

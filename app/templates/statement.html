@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Statement — {{ client.name }}</title>
+<style>
+  body { font: 11pt/1.45 Georgia, "Times New Roman", serif; color: #111; max-width: 8in; margin: 0.6in auto; padding: 0 0.3in; }
+  header { border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 18px; }
+  header img { display: block; max-height: 64px; max-width: 260px; margin-bottom: 8px; }
+  h1 { font-size: 18pt; margin: 0 0 4px; } h2 { font-size: 13pt; margin: 0 0 10px; }
+  .muted { color: #555; white-space: pre-line; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  th { text-align: left; font-size: 9.5pt; color: #555; border-bottom: 1px solid #ccc; padding: 4px 6px; }
+  td { vertical-align: top; padding: 5px 6px; border-bottom: 1px solid #eee; }
+  .num { text-align: right; white-space: nowrap; }
+  .grand td { font-weight: bold; border-top: 2px solid #111; }
+  .print { position: fixed; top: 12px; right: 12px; font: 13px system-ui; padding: 6px 12px; }
+  @media print { .print { display: none; } body { margin: 0; } }
+</style>
+</head>
+<body>
+<button class="print" id="printBtn">Print / Save PDF</button>
+<script src="/static/print.js"></script>
+<header>
+  {% if firm.logo %}<img src="{{ firm.logo }}" alt="{{ firm.name }}">{% endif %}
+  <h1>{{ firm.name }}</h1>
+  <div class="muted">{{ firm.address }}</div>
+  <div class="muted">{{ firm.phone }}{% if firm.phone and firm.email %} · {% endif %}{{ firm.email }}</div>
+</header>
+<h2>Statement of account as of {{ today }}</h2>
+<div><strong>{{ client.name }}</strong></div>
+{% if client.address %}<div class="muted">{{ client.address }}</div>{% endif %}
+{% if rows %}
+<table>
+  <tr><th>Invoice</th><th>Date</th><th>Due</th><th>Matter</th><th class="num">Billed</th><th class="num">Paid or credited</th><th class="num">Balance</th></tr>
+  {% for r in rows %}
+  <tr><td>{% if r.pay_link %}<a href="{{ r.pay_link }}" rel="noopener">{{ r.number }}</a>{% else %}{{ r.number }}{% endif %}</td><td>{{ r.issued_date }}</td><td>{{ r.due_date }}</td><td>{{ r.matter_name or "" }}</td>
+      <td class="num">{{ r.total_cents | money }}</td><td class="num">{{ r.settled_cents | money }}</td><td class="num">{{ r.balance_cents | money }}</td></tr>
+  {% endfor %}
+  <tr class="grand"><td colspan="6">Total owed</td><td class="num">{{ total | money }}</td></tr>
+</table>
+<table>
+  <tr>{% for k in buckets %}<th class="num">{{ "Not yet due" if k == "current" else k ~ " days past due" }}</th>{% endfor %}</tr>
+  <tr>{% for v in buckets.values() %}<td class="num">{{ v | money }}</td>{% endfor %}</tr>
+</table>
+{% else %}<p>Nothing is owed.</p>{% endif %}
+</body>
+</html>

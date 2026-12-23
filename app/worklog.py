@@ -1,9 +1,9 @@
-"""Ways to catch time as it happens or soon after: running timers, and sent email that was never logged."""
+"""Ways to catch time as it happens or soon after: running timers, and sent email or meetings that were never logged."""
 import datetime as dt
 import math
 import re
 
-from . import accounts, audit, billing, db, matching, services
+from . import accounts, audit, billing, crypto, db, matching, services
 
 # ---------------------------------------------------------------- timers (kept on the server: closing the browser is fine)
 
@@ -136,7 +136,8 @@ def _names(addrs: str) -> str:
 
 
 def missed(days: int = 7, tz: str | None = None) -> dict:
-    """Sent email with no time logged, one suggestion per conversation per day. Only the signed-in person's own mailbox."""
+    """Sent email (one suggestion per conversation per day) and past meetings with no time logged.
+    Only the signed-in person's own mailbox and calendar."""
     uid, zone = accounts.me()["id"], _zone(tz)
     since = dt.datetime.now(zone).date() - dt.timedelta(days=max(0, min(days, 90)) - 1)
     lo = (dt.datetime.combine(since, dt.time(), dt.timezone.utc) - dt.timedelta(days=2)).isoformat()
@@ -155,7 +156,8 @@ def missed(days: int = 7, tz: str | None = None) -> dict:
         key = (when.date().isoformat(), e["thread_key"] or f"#{e['id']}", e["client_id"], e["matter_id"])
         g = groups.setdefault(key, {"date": key[0], "email_ids": [], "subject": e["subject"] or "(no subject)", "to": _names(e["to_addrs"]),
                                     "client_id": e["client_id"], "matter_id": e["matter_id"], "client_name": e["client_name"],
-                                    "matter_name": e["matter_name"], "words": 0, "thread": e["thread_key"]})
+                                    "matter_name": e["matter_name"], "words": 0, "thread": e["thread_key"], "times": []})
+        g["times"].append(when.astimezone(dt.timezone.utc).isoformat())
         g["email_ids"].append(e["id"])
         g["words"] += e["word_count"] or 0
     out = []
@@ -166,9 +168,42 @@ def missed(days: int = 7, tz: str | None = None) -> dict:
                            (g["date"], uid, uid, g.pop("thread") or ""), one=True)["n"]
         g.update(tenths=suggest_tenths(g.pop("words"), "out"), already_tenths=already, count=len(g["email_ids"]),
                  narrative=f"Correspondence with {g['to'] or 'recipient'} re: {subj}.")
+        g.update(kind="email", at=max(g.pop("times")))
         out.append(g)
-    out.sort(key=lambda g: (g["date"], g["email_ids"][0]), reverse=True)
+    out += _meetings(uid, zone, since)
+    out.sort(key=lambda g: (g["date"], g["at"]), reverse=True)
     return {"days": days, "since": since.isoformat(), "items": out, "tenths": sum(g["tenths"] for g in out)}
+
+
+def _meetings(uid: int, zone, since: dt.date) -> list[dict]:
+    out = []
+    for e in db.query("SELECT e.*, c.name client_name, m.name matter_name FROM calendar_events e LEFT JOIN clients c ON c.id=e.client_id "
+                      "LEFT JOIN matters m ON m.id=e.matter_id WHERE e.user_id=? AND e.status='new' AND e.start_at>=?",
+                      (uid, (since - dt.timedelta(days=2)).isoformat())):
+        a, b = (dt.datetime.fromisoformat(e[k].replace("Z", "+00:00")) for k in ("start_at", "end_at"))
+        day = a.astimezone(zone).date()
+        if day < since or b > dt.datetime.now(dt.timezone.utc):
+            continue
+        title, people = (crypto.dec(e["title"]) or "").strip() or "(no title)", crypto.dec(e["people"]) or ""
+        names = _names(people)
+        already = db.query("SELECT COALESCE(SUM(tenths),0) n FROM time_entries WHERE user_id=? AND work_date=? AND client_id=?",
+                           (uid, day.isoformat(), e["client_id"]), one=True)["n"] if e["client_id"] else 0
+        out.append({"kind": "meeting", "event_id": e["id"], "email_ids": [], "date": day.isoformat(), "at": a.isoformat(), "subject": title, "to": names,
+                    "start": a.isoformat(), "end": b.isoformat(), "count": 1, "client_id": e["client_id"], "matter_id": e["matter_id"],
+                    "client_name": e["client_name"], "matter_name": e["matter_name"], "tenths": max(1, min(240, math.ceil((b - a).total_seconds() / 360))),
+                    "already_tenths": already, "narrative": f"Meeting with {names} re: {title}." if names else f"Attend {title}."})
+    return out
+
+
+def _claim_event(eid: int, status: str) -> None:
+    conn = db.connect()
+    try:
+        n = conn.execute("UPDATE calendar_events SET status=? WHERE id=? AND user_id=? AND status='new'", (status, eid, accounts.me()["id"])).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if n != 1:
+        raise services.Conflict("That meeting was already dealt with. Refresh the list.")
 
 
 def _claim(ids: list[int], status: str) -> None:
@@ -189,7 +224,17 @@ def _claim(ids: list[int], status: str) -> None:
 
 
 def log_missed(d: dict) -> dict:
-    ids = list(dict.fromkeys(d.pop("email_ids", None) or []))
+    ids, eid = list(dict.fromkeys(d.pop("email_ids", None) or [])), d.pop("event_id", None)
+    if eid:
+        d.pop("user_id", None)
+        _claim_event(eid, "logged")
+        try:
+            out = services.create_entry(d)
+        except Exception:
+            db.execute("UPDATE calendar_events SET status='new' WHERE id=?", (eid,))
+            raise
+        db.execute("UPDATE calendar_events SET logged_entry_id=? WHERE id=?", (out["id"], eid))
+        return out
     _claim(ids, "logged")
     try:
         d.pop("user_id", None)
@@ -201,6 +246,10 @@ def log_missed(d: dict) -> dict:
     return out
 
 
-def dismiss_missed(ids: list[int]) -> None:
+def dismiss_missed(ids: list[int], event_id: int | None = None) -> None:
+    if event_id:
+        _claim_event(event_id, "ignored")
+        audit.log("calendar.marked_not_billable")
+        return
     _claim(ids, "ignored")
     audit.log("email.marked_not_billable", count=len(ids))

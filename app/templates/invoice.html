@@ -24,6 +24,7 @@
 </style>
 <style>
   header img.logo { display: block; max-height: 64px; max-width: 260px; margin-bottom: 8px; }
+  .pay { margin-top: 20px; text-align: right; overflow-wrap: anywhere; }
   .addr { white-space: pre-line; }
 </style>
 </head>
@@ -41,6 +42,7 @@
     <tr><td>Invoice</td><td><strong>{{ inv.number }}</strong></td></tr>
     <tr><td>Date</td><td>{{ inv.issued_date }}</td></tr>
     <tr><td>Period</td><td>{{ inv.period_start }} – {{ inv.period_end }}</td></tr>
+    {% if due_date %}<tr><td>Due</td><td>{{ due_date }}</td></tr>{% endif %}
     <tr><td>Terms</td><td>{{ firm.payment_terms }}</td></tr>
   </table>
 </header>
@@ -49,7 +51,15 @@
 {% if client.address %}<div class="muted">{{ client.address }}</div>{% endif %}
 
 {% for matter, lines in groups.items() %}
-<h2>{{ matter }}{% if lines[0].matter_number %} ({{ lines[0].matter_number }}){% endif %}</h2>
+{% set mine = flat | selectattr("matter_name", "equalto", matter) | list %}{% set num = (lines or mine)[0].matter_number %}
+<h2>{{ matter }}{% if num %} ({{ num }}){% endif %}</h2>
+{% if mine %}
+<table class="lines">
+  <tr><th style="width:12%">Date</th><th>Flat fee</th><th class="num" style="width:13%">Amount</th></tr>
+  {% for x in mine %}<tr><td>{{ x.fee_date }}</td><td>{{ x.description }}</td><td class="num">{{ x.amount_cents | money }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+{% if lines %}
 <table class="lines">
   <tr><th style="width:12%">Date</th>{% if multi_tk %}<th style="width:6%">By</th>{% endif %}<th>Description</th><th class="num" style="width:9%">Hours</th><th class="num" style="width:11%">Rate</th><th class="num" style="width:13%">Amount</th></tr>
   {% for ln in lines %}
@@ -63,6 +73,7 @@
   </tr>
   {% endfor %}
 </table>
+{% endif %}
 {% endfor %}
 
 {% if expenses %}
@@ -88,13 +99,16 @@
 {% endif %}
 
 <table class="totals">
-  <tr><td>Total hours</td><td class="num">{{ total_tenths | hours }}</td></tr>
+  {% if lines %}<tr><td>Total hours</td><td class="num">{{ total_tenths | hours }}</td></tr>{% endif %}
   {% if expenses or inv.discount_cents %}<tr><td>Fees</td><td class="num">{{ fees_cents | money }}</td></tr>{% endif %}
   {% if expenses %}<tr><td>Expenses</td><td class="num">{{ expenses_cents | money }}</td></tr>{% endif %}
   {% if inv.discount_cents %}<tr><td>{{ inv.discount_note or "Courtesy discount" }}</td><td class="num">−{{ inv.discount_cents | money }}</td></tr>{% endif %}
+  {% if share %}<tr><td>Matter total</td><td class="num">{{ full_cents | money }}</td></tr>
+  <tr><td>Your share</td><td class="num">{{ share }}</td></tr>{% endif %}
   <tr class="grand"><td>Amount due</td><td class="num">{{ inv.total_cents | money }}</td></tr>
 </table>
 
+{% if pay_link %}<p class="pay"><strong>Pay online:</strong> <a href="{{ pay_link }}" rel="noopener">{{ pay_link }}</a></p>{% endif %}
 <footer>Thank you. Please reference invoice {{ inv.number }} with your payment.</footer>
 </body>
 </html>

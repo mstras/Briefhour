@@ -8,9 +8,9 @@ import os
 import re
 import zipfile
 
-from . import billing, db, services
+from . import billing, db, receivables, services
 
-ENTITIES = ["clients", "matters", "time_entries", "expenses", "invoices", "invoice_lines", "rules"]
+ENTITIES = ["clients", "matters", "time_entries", "expenses", "flat_fees", "invoices", "invoice_lines", "payments", "rules"]
 VERSION = (open(os.path.join(os.path.dirname(__file__), "..", "VERSION")).read().strip()
            if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "VERSION")) else "dev")
 
@@ -53,6 +53,16 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
         w, a = _entries_where(f)
         w = w.replace("t.work_date", "x.expense_date").replace("t.", "x.")
         return [services.expense_out(x) for x in db.query(f"{services.EXPENSE_SQL}{w} ORDER BY x.expense_date, x.id", a)]
+    if entity == "flat_fees":
+        w, a = _entries_where(f)
+        w = w.replace("t.work_date", "x.fee_date").replace("t.", "x.")
+        return [services.fee_out(x) for x in db.query(f"{services.FEE_SQL}{w} ORDER BY x.fee_date, x.id", a)]
+    if entity == "payments":
+        where, a = ["1=1"], []
+        for col, k in (("i.client_id=?", "client_id"), ("p.paid_date>=?", "start"), ("p.paid_date<=?", "end")):
+            if f.get(k):
+                where.append(col); a.append(f[k])
+        return [receivables.payment_out(p) for p in db.query(f"{receivables.PAYMENT_SQL} WHERE {' AND '.join(where)} ORDER BY p.paid_date, p.id", a)]
     if entity == "invoices":
         where, a = ["i.status!='draft'"], []
         if f.get("client_id"):
@@ -70,6 +80,10 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
             head = {"invoice_number": inv["number"], "invoice_uid": inv["uid"], "invoice_status": inv["status"]}
             for r in full["lines"]:
                 out.append({"line_type": "fee", **r, **head})
+            for x in full["flat_fees"]:
+                out.append({**head, "line_type": "flat_fee", "work_date": x["fee_date"], "narrative": x["description"],
+                            **{k: x[k] for k in ("uid", "client_id", "client_name", "client_code", "matter_id", "matter_name", "matter_number",
+                                                 "task_code", "amount_cents", "amount", "currency")}})
             for x in full["expenses"]:
                 out.append({**head, "line_type": "expense", "work_date": x["expense_date"], "narrative": x["description"],
                             "expense_code": x["code"], "quantity": x["quantity"], "rate_cents": x["unit_cents"], "rate": x["unit"],
@@ -79,6 +93,11 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
                 out.append({**head, "line_type": "discount", "work_date": inv["issued_date"], "narrative": inv["discount_note"] or "Courtesy discount",
                             "client_id": inv["client_id"], "client_name": inv["client_name"], "client_code": inv["client_code"],
                             "amount_cents": -inv["discount_cents"], "amount": f"-{inv['discount']}", "currency": inv["currency"]})
+            if inv["share_percent"] is not None:
+                cut = inv["total_cents"] + inv["discount_cents"] - sum(x["amount_cents"] for k in ("lines", "flat_fees", "expenses") for x in full[k])
+                out.append({**head, "line_type": "split_adjustment", "work_date": inv["issued_date"], "narrative": f"Share of {inv['share_percent']:g}%",
+                            "client_id": inv["client_id"], "client_name": inv["client_name"], "client_code": inv["client_code"],
+                            "amount_cents": cut, "amount": f"{cut / 100:.2f}", "currency": inv["currency"]})
         return out
     if entity == "rules":
         return [{"id": r["id"], "uid": r["uid"], "pattern": r["pattern"], "client_id": r["client_id"],
@@ -143,8 +162,8 @@ def to_csv(rows: list[dict], columns: list[str] | None = None, headers: list[str
     return "\ufeff" + buf.getvalue()  # BOM so Excel opens UTF-8 (accents, €) correctly
 
 
-_NUMBER_FIELDS = {"hours", "amount", "rate", "total", "total_hours"}
-_DATE_FIELDS = {"work_date", "issued_date", "period_start", "period_end"}
+_NUMBER_FIELDS = {"hours", "amount", "rate", "total", "total_hours", "paid", "balance"}
+_DATE_FIELDS = {"work_date", "issued_date", "period_start", "period_end", "due_date", "paid_date", "fee_date", "expense_date"}
 
 
 def to_xlsx(f: dict | None = None, entities: list[str] | None = None) -> bytes:
