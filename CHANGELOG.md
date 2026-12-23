@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.6 — 2026-12-23
+
+Security release. **Update as soon as possible**; every earlier version is affected.
+
+### Security
+- Sign-in could be bypassed with a forged request (CVE-2026-48710 in Starlette, combined with how the sign-in check read
+  the address). The check now uses the address the server actually routes, and the web framework is updated to a
+  patched version. If an earlier version was reachable by people you don't trust, review the audit trail and proxy logs.
+
+### Fixed
+- Two people invoicing the same client at the same moment can no longer bill the same time twice
+
 ## 0.3.5 — 2026-12-19
 
 Mail setup and firm branding managed in the app.
