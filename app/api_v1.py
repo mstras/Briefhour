@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import billing, db, export, receivables, services
+from . import billing, db, disputes, export, receivables, reports, services
 
 api = FastAPI(title="Briefhour API", version="1", docs_url="/docs", redoc_url=None, openapi_url="/openapi.json",
               description=__doc__)
@@ -498,6 +498,47 @@ def delete_payment(pid: int, reason: str, c: Caller = Depends(writer)):
     return receivables.reverse(pid, reason)
 
 
+class CutIn(BaseModel):
+    line_type: str = Field("invoice", description="fee, flat_fee, expense, or invoice for a cut to the whole bill")
+    line_id: int | None = Field(None, description="The line's id on the invoice")
+    amount: float | None = Field(None, description="Leave out amount and amount_cents to cut the whole line")
+    amount_cents: int | None = None
+    reason: str = Field("other", description=", ".join(disputes.REASONS))
+    client_note: str | None = None
+    response: str | None = None
+
+
+class DisputeIn(BaseModel):
+    invoice_id: int
+    kind: str = Field("reduced", description="reduced or rejected (the whole bill was sent back)")
+    notice_date: str | None = None
+    respond_by: str | None = None
+    reference: str | None = None
+    reason: str | None = Field(None, description="For a rejected bill")
+    note: str | None = None
+    items: list[CutIn] = []
+
+
+@api.get("/disputes", summary="Bills clients rejected or reduced")
+def list_disputes(client_id: int | None = None, invoice_id: int | None = None, status: str | None = None, updated_since: str | None = None,
+                  cursor: str | None = None, limit: int = Limit, c: Caller = Depends(reader)):
+    w, a = [], []
+    for col, v in (("i.client_id=?", client_id), ("d.invoice_id=?", invoice_id), ("d.status=?", status)):
+        if v:
+            w.append(col); a.append(v)
+    return page(disputes.SQL, "d", w, a, disputes.out, limit, cursor, updated_since)
+
+
+@api.post("/disputes", status_code=201, summary="Record a rejection or reduction (e.g. from an e-billing system)")
+def post_dispute(body: DisputeIn, idempotency_key: str | None = Header(None), c: Caller = Depends(writer)):
+    return _idem_get(idempotency_key, c) or _idem_put(idempotency_key, c, 201, disputes.open_(body.model_dump()))
+
+
+@api.get("/reports/work", summary="What became of time worked in a period, by person, client or matter")
+def get_work_report(start: str | None = None, end: str | None = None, by: str = "person", c: Caller = Depends(reader)):
+    return reports.work(start, end, by)
+
+
 @api.get("/receivables", summary="What each client owes, by days past due")
 def get_receivables(c: Caller = Depends(reader)):
     return receivables.aging()
@@ -560,6 +601,7 @@ def changes(since: str | None = Query(None, description="ISO 8601; omit for a fu
                                    ("expenses", services.EXPENSE_SQL, "x", services.expense_out),
                                    ("flat_fees", services.FEE_SQL, "x", services.fee_out),
                                    ("payments", receivables.PAYMENT_SQL, "p", receivables.payment_out),
+                                   ("disputes", disputes.SQL, "d", disputes.out),
                                    ("invoices", services.INVOICE_SQL + " WHERE i.status!='draft'", "i", services.invoice_out)):
         rows = db.query(f"{sql} {'AND' if ' WHERE ' in sql[-30:] else 'WHERE'} {alias}.updated_at > ? AND {alias}.updated_at <= ? ORDER BY {alias}.updated_at, "
                         f"{alias}.id LIMIT ?", (s, mark, limit + 1))

@@ -35,7 +35,7 @@
   <tr><th>Invoice</th><th>Date</th><th>Due</th><th>Matter</th><th class="num">Billed</th><th class="num">Paid or credited</th><th class="num">Balance</th></tr>
   {% for r in rows %}
   <tr><td>{% if r.pay_link %}<a href="{{ r.pay_link }}" rel="noopener">{{ r.number }}</a>{% else %}{{ r.number }}{% endif %}</td><td>{{ r.issued_date }}</td><td>{{ r.due_date }}</td><td>{{ r.matter_name or "" }}</td>
-      <td class="num">{{ r.total_cents | money }}</td><td class="num">{{ r.settled_cents | money }}</td><td class="num">{{ r.balance_cents | money }}</td></tr>
+      <td class="num">{{ r.total_cents | money }}</td><td class="num">{{ r.settled_cents | money }}</td><td class="num">{{ r.balance_cents | money }}{% if r.disputed_cents %}<br><small>{{ r.disputed_cents | money }} under review</small>{% endif %}</td></tr>
   {% endfor %}
   <tr class="grand"><td colspan="6">Total owed</td><td class="num">{{ total | money }}</td></tr>
 </table>

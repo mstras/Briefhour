@@ -22,12 +22,12 @@ import time
 from . import audit, crypto, db
 
 PERMS = ["inbox", "time.own", "time.view_all", "time.edit_all", "clients.view", "clients.manage", "invoices",
-         "export", "legal_hold", "admin"]
+         "reports", "export", "legal_hold", "admin"]
 ROLES = {
     "admin": set(PERMS),
-    "attorney": {"inbox", "time.own", "time.view_all", "clients.view", "clients.manage", "invoices", "export", "legal_hold"},
+    "attorney": {"inbox", "time.own", "time.view_all", "clients.view", "clients.manage", "invoices", "reports", "export", "legal_hold"},
     "paralegal": {"inbox", "time.own", "clients.view"},
-    "billing": {"time.view_all", "time.edit_all", "clients.view", "clients.manage", "invoices", "export"},
+    "billing": {"time.view_all", "time.edit_all", "clients.view", "clients.manage", "invoices", "reports", "export"},
 }
 ROLE_LABELS = {"admin": "Administrator", "attorney": "Attorney", "paralegal": "Paralegal / staff", "billing": "Billing"}
 TK_CLASSES = {"PT": "Partner", "AS": "Associate", "OC": "Of counsel", "PL": "Paralegal", "LA": "Legal assistant",

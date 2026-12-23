@@ -8,9 +8,9 @@ import os
 import re
 import zipfile
 
-from . import billing, db, receivables, services
+from . import billing, db, disputes, receivables, services
 
-ENTITIES = ["clients", "matters", "time_entries", "expenses", "flat_fees", "invoices", "invoice_lines", "payments", "rules"]
+ENTITIES = ["clients", "matters", "time_entries", "expenses", "flat_fees", "invoices", "invoice_lines", "payments", "disputes", "rules"]
 VERSION = (open(os.path.join(os.path.dirname(__file__), "..", "VERSION")).read().strip()
            if os.path.exists(os.path.join(os.path.dirname(__file__), "..", "VERSION")) else "dev")
 
@@ -63,6 +63,21 @@ def dataset(entity: str, f: dict | None = None) -> list[dict]:
             if f.get(k):
                 where.append(col); a.append(f[k])
         return [receivables.payment_out(p) for p in db.query(f"{receivables.PAYMENT_SQL} WHERE {' AND '.join(where)} ORDER BY p.paid_date, p.id", a)]
+    if entity == "disputes":     # one row per cut line; a rejected bill is one row
+        where, a = ["d.outcome IS NOT 'withdrawn'"], []
+        for col, k in (("i.client_id=?", "client_id"), ("d.notice_date>=?", "start"), ("d.notice_date<=?", "end")):
+            if f.get(k):
+                where.append(col); a.append(f[k])
+        out = []
+        for d in (disputes.out(d) for d in db.query(f"{disputes.SQL} WHERE {' AND '.join(where)} ORDER BY d.notice_date, d.id", a)):
+            head = {k: d[k] for k in ("uid", "invoice_uid", "invoice_number", "client_id", "client_name", "kind", "status", "outcome", "notice_date", "respond_by",
+                                      "appealed_date", "closed_date", "reference", "note")}
+            m = lambda c: None if c is None else f"{c / 100:.2f}"
+            for x in d["items"] or [{"line_type": "invoice", "work_date": None, "description": "Whole bill", "reason": d["reason"], "amount_cents": d["cut_cents"],
+                                     "recovered_cents": None, "client_note": None, "response": None}]:
+                out.append({**head, **{k: x[k] for k in ("line_type", "work_date", "description", "reason", "client_note", "response")},
+                            "cut": m(x["amount_cents"]), "recovered": m(x["recovered_cents"]), "currency": d["currency"]})
+        return out
     if entity == "invoices":
         where, a = ["i.status!='draft'"], []
         if f.get("client_id"):
@@ -162,7 +177,7 @@ def to_csv(rows: list[dict], columns: list[str] | None = None, headers: list[str
     return "\ufeff" + buf.getvalue()  # BOM so Excel opens UTF-8 (accents, €) correctly
 
 
-_NUMBER_FIELDS = {"hours", "amount", "rate", "total", "total_hours", "paid", "balance"}
+_NUMBER_FIELDS = {"hours", "amount", "rate", "total", "total_hours", "paid", "balance", "disputed", "cut", "recovered"}
 _DATE_FIELDS = {"work_date", "issued_date", "period_start", "period_end", "due_date", "paid_date", "fee_date", "expense_date"}
 
 

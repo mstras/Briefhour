@@ -43,6 +43,7 @@
     <tr><td>Date</td><td>{{ inv.issued_date }}</td></tr>
     <tr><td>Period</td><td>{{ inv.period_start }} – {{ inv.period_end }}</td></tr>
     {% if due_date %}<tr><td>Due</td><td>{{ due_date }}</td></tr>{% endif %}
+    {% if replaces %}<tr><td>Replaces</td><td>{{ replaces }}</td></tr>{% endif %}
     <tr><td>Terms</td><td>{{ firm.payment_terms }}</td></tr>
   </table>
 </header>

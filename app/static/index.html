@@ -15,6 +15,7 @@
     <button data-tab="time">Time</button>
     <button data-tab="clients">Clients</button>
     <button data-tab="invoices">Invoices</button>
+    <button data-tab="reports">Reports</button>
     <button data-tab="settings">Settings</button>
   </nav>
   <div class="top-right">
@@ -105,7 +106,12 @@
 
 <!-- INVOICES -->
 <section id="tab-invoices" class="tab">
-  <div class="seg" id="invViews"><button data-view="list" class="on">Invoices</button><button data-view="owed">Owed</button></div>
+  <div class="seg" id="invViews"><button data-view="list" class="on">Invoices</button><button data-view="owed">Owed</button><button data-view="disputes" id="dispTab">Disputes</button></div>
+  <div id="iv-disputes" class="hidden">
+    <div class="toolbar"><select id="dpFilter" aria-label="Show"><option value="open">Open</option><option value="closed">Closed</option><option value="">All</option></select></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Invoice</th><th>What happened</th><th class="num">Cut</th><th class="num">Recovered</th><th>Status</th><th></th></tr></thead><tbody id="dpRows"></tbody></table></div>
+    <p class="muted small">Bills a client sent back or won't pay in full. To add one, press “Dispute” next to the invoice. Disputed amounts are left out of reminders.</p>
+  </div>
   <div id="iv-owed" class="hidden">
     <div id="owedSummary" class="summary"></div>
     <div class="scroll"><table class="grid"><thead><tr><th>Client</th><th class="num">Not yet due</th><th class="num">1–30 days late</th><th class="num">31–60</th><th class="num">61–90</th><th class="num">Over 90</th><th class="num">Total</th><th></th></tr></thead><tbody id="owedRows"></tbody></table></div>
@@ -126,6 +132,15 @@
   <div class="scroll"><table class="grid"><thead><tr><th></th><th>Number</th><th>Client</th><th>Period</th><th class="num">Total</th><th class="num">Balance</th><th></th></tr></thead>
     <tbody id="invRows"></tbody></table></div>
   </div>
+</section>
+
+<!-- REPORTS -->
+<section id="tab-reports" class="tab">
+  <div class="toolbar">
+    <select id="rpRange" aria-label="Period"><option value="month">This month</option><option value="last">Last month</option><option value="quarter">This quarter</option><option value="year" selected>This year</option><option value="lastyear">Last year</option><option value="custom">Choose dates</option></select>
+    <input type="date" id="rpStart" aria-label="From"> <input type="date" id="rpEnd" aria-label="To">
+  </div>
+  <div id="rpBody"></div>
 </section>
 
 <!-- SETTINGS -->
@@ -238,11 +253,17 @@
 
 <!-- reminder wording -->
 <dialog id="remDlg">
-  <div class="dlg-head"><h3>Reminder</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div class="dlg-head"><h3 id="remTitle">Reminder</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
   <label>To <input id="remTo" type="email" placeholder="No billing email on file for this client"></label>
   <label>Subject <input id="remSubj"></label>
   <label>Message <textarea id="remBody" rows="13"></textarea></label>
   <div class="actions"><button class="ghost" id="remCopy">Copy message</button><button id="remOpen">Open in my email</button></div>
+</dialog>
+
+<!-- rejected or reduced bill -->
+<dialog id="dispDlg">
+  <div class="dlg-head"><h3 id="dispTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div id="dispBody"></div>
 </dialog>
 
 <!-- how a matter is billed -->

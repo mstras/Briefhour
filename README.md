@@ -25,6 +25,10 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 <td width="50%"><img src="docs/screenshots/invoices.png" alt="Invoices with balances and overdue status"><br><sub><b>Invoices</b> — balances, part payments and overdue bills at a glance</sub></td>
 </tr>
 <tr>
+<td width="50%"><img src="docs/screenshots/reports.png" alt="Reports: hours, value, written down, billed, client cuts and collected"><br><sub><b>Reports</b> — what became of the time, by person, client or matter</sub></td>
+<td width="50%"><img src="docs/screenshots/disputes.png" alt="Bills clients rejected or reduced, with reply deadlines"><br><sub><b>Disputes</b> — bills a client sent back or cut, with deadlines</sub></td>
+</tr>
+<tr>
 <td width="50%"><img src="docs/screenshots/invoice.png" alt="Printable invoice grouped by matter with timekeepers"><br><sub><b>Invoice</b> — grouped by matter, with timekeepers; print to PDF or export LEDES</sub></td>
 <td width="50%">
 <img src="docs/screenshots/phone-inbox.png" width="48%" alt="Phone inbox">
@@ -44,7 +48,8 @@ Time capture for attorneys, starting from the inbox. It reads email over IMAP wi
 - **Capture more of the time you work.** Log time against the email itself, in tenths, with the client and matter filled in. Outlook folders like `Clients/Acme/Lease` do the tagging.
 - **Find what slipped through.** The missed-time list shows email you sent outside the firm and client meetings with no time against them, already grouped and estimated.
 - **Send bills clients accept.** Each client's billing rules are checked while time is being logged and again before the bill goes out.
-- **Get paid.** Record payments, see who's late, and prepare a reminder or statement in a click.
+- **Get paid.** Record payments, see who's late, and prepare a reminder or statement in a click. When a client cuts a bill, track it, appeal it and settle it.
+- **See where the money goes.** Reports follow time from worked to billed to collected.
 - **Bill faster.** Unbilled time and expenses turn into a printable invoice or a LEDES 1998B file for e-billing clients, with each line showing who did the work at their rate.
 - **Fits how lawyers already work.** Outlook and Microsoft 365, Gmail and Google Workspace, any IMAP mailbox, and phones. Dictation is transcribed on your own server.
 - **Built for a firm.** Separate accounts for attorneys, paralegals and billing staff. Each mailbox is private, even from administrators. Two-factor sign-in.
@@ -157,6 +162,32 @@ Payments are never edited or deleted. If a check bounces, **Reverse** keeps the 
 > **Trust money isn't covered.** Briefhour won't record more than a bill's balance, because money paid in advance usually belongs in a client trust account. Keep using your trust accounting system for retainers.
 
 <img src="docs/screenshots/payment.png" width="50%" alt="Recording a payment">
+
+## Bills a client rejects or reduces
+
+Press **Dispute** next to an invoice when a client won't pay all of it.
+
+- **They cut part of it:** tick the lines, enter how much came off each and why (rate, vague description, too much time and so on), and add the date you must reply by. Type your answer to each cut and **Prepare appeal** writes the message for you to send from your own email. When the client decides, enter what they agreed to pay after all and press **Settle**: that stays owed, and the rest is written off with the reason.
+- **They sent the whole bill back:** mark it as sent again unchanged, or use **Fix and rebill**. That voids the bill and puts the same work on a new draft, keeping your write-downs and wording. The new invoice shows which one it replaces.
+
+Disputed amounts are left out of payment reminders and marked "under review" on statements. The issued invoice itself never changes. Reversing the write-off reopens the dispute. On a split bill, each payer can dispute only their own share, and rebilling redoes every payer's invoice.
+
+<img src="docs/screenshots/dispute.png" width="50%" alt="Answering and settling a reduced line">
+
+## Reports
+
+**Reports** covers any period you choose, and the time table downloads as CSV by person, client or matter.
+
+| Part | What it answers |
+|---|---|
+| Totals and month by month | What happened in the period: hours worked, bills issued, money received, amounts written off |
+| What became of the time | For time *worked* in the period: its value, how much isn't billed yet, was written down, was billed, was cut by the client, and was collected |
+| Why clients cut bills | Cuts by reason, and how much you got back |
+| Flat-fee matters | What each fee works out to per hour, against the same hours at normal rates |
+
+**Kept** is billed time as a share of its value (often called billing realization). **Paid** is money received as a share of what was billed (collection realization). Part payments are shared across a bill's lines in proportion, so per-person figures are an allocation, not a record of who the client paid for. Utilization isn't reported, because Briefhour doesn't track non-billable hours.
+
+Administrators, attorneys and billing staff can see reports for everyone. Paralegals can't.
 
 ## Flat fees and shared bills
 
@@ -401,6 +432,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: call-8812" -
 | `GET/POST /expenses`, `GET/PATCH/DELETE /expenses/{id}` | Billed expenses are read-only |
 | `GET/POST /flat-fees`, `DELETE /flat-fees/{id}` | Billed once a bill's period covers `fee_date` |
 | `GET/POST /payments`, `DELETE /payments/{id}?reason=` | Record a payment or write-off; leave out the amount to settle the balance. DELETE reverses it and keeps it on record |
+| `GET/POST /disputes` | Bills clients rejected or reduced, by line and reason. Appeals and settlement happen in the app |
+| `GET /reports/work?start=&end=&by=` | What became of time worked, by `person`, `client` or `matter` |
 | `GET /receivables` | What each client owes, by days past due |
 | `GET/POST /invoices`, `GET/DELETE /invoices/{id}` | POST issues an invoice for a period's unbilled time and expenses in one step, with no draft; a client whose rules stop the bill needs an `override` reason. For a split matter the response's `issued` lists every payer's invoice, and `left_out` names split matters to bill separately. Invoices carry `balance`, `due_date` and `payment_status`. DELETE voids. Drafts made in the app aren't listed |
 | `GET /invoices/{id}/ledes`, `/invoices/{id}/html` | |
@@ -418,7 +451,7 @@ Conventions:
 
 ### Webhooks
 
-Events: `time_entry.created|updated|deleted`, `expense.created|updated|deleted`, `invoice.created|voided`, `payment.recorded|reversed`, `flat_fee.created|deleted`, `client.created|updated`, `matter.created|updated`.
+Events: `time_entry.created|updated|deleted`, `expense.created|updated|deleted`, `invoice.created|voided`, `payment.recorded|reversed`, `dispute.opened|appealed|closed`, `flat_fee.created|deleted`, `client.created|updated`, `matter.created|updated`.
 
 ```json
 {"id": "evt_…", "type": "time_entry.created", "created_at": "2026-12-17T21:04:11.120Z", "data": { …same shape as the API… }}
@@ -477,6 +510,7 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 | `expenses` | client, matter, date, UTBMS expense code, description, quantity × unit price, invoice |
 | `fees` | flat fees: matter, date to bill, description, amount, invoice |
 | `payments` | invoice, payment or write-off, date, amount, method, reference, and the reason if reversed |
+| `disputes`, `dispute_items` | bills rejected or reduced: dates, reason, each line's cut, your answer, amount recovered |
 | `calendar_sources`, `calendar_events` | per user: encrypted calendar access, and recent client meetings with encrypted titles and names |
 | `timers` | per user: client, matter, note, accumulated seconds, running since |
 | `invoices` | number `YYYY-NNNN`, client, optional matter, period, status (draft, issued, void), due date, discount, total, and the payer's share if the bill is split. Voiding returns its time and expenses to unbilled. |
@@ -485,7 +519,7 @@ On the first dictation the Whisper model (`base.en`, ~150 MB) downloads to `/dat
 | `deleted_records` | tombstones for API sync |
 | `api_tokens`, `webhooks`, `webhook_deliveries` | integration settings and delivery log |
 
-`clients`, `matters`, `time_entries`, `expenses`, `fees`, `payments`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
+`clients`, `matters`, `time_entries`, `expenses`, `fees`, `payments`, `disputes`, `invoices` and `match_rules` also carry a `uid` (UUID) and an `updated_at` that database triggers keep current.
 
 The rate in effect is the matter rate, else the client rate, else `DEFAULT_RATE`. It is stored on each entry, so a later rate change doesn't alter time already logged. Entries on an invoice are locked until that invoice is voided.
 
@@ -501,8 +535,6 @@ Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`
 - Single sign-on (OIDC / SAML) and WebAuthn passkeys
 - Per-matter rates for individual timekeepers
 - IMAP IDLE for instant arrival (currently polls every 2 minutes)
-- Bills a client rejects or reduces: record what was cut and why, then appeal or resubmit
-- Reports for partners: hours, write-downs, collected against billed
 - Matter budgets, and issuing a month's bills in one run
 - Trust accounting, as its own release with professional review
 - Ready-made connectors for QuickBooks / Clio on top of the API

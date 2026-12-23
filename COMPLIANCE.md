@@ -22,7 +22,7 @@
 
 | Record | Default | Setting | Why |
 |---|---|---|---|
-| Time entries, expenses, flat fees, payments, invoices (issued copies) | **7 years** from the work or issue date | `RETAIN_BILLING_YEARS` | Strictest common US rule; the ABA model is 5. **Never destroyed automatically:** they are listed in Settings and destroyed only when you type the cutoff date |
+| Time entries, expenses, flat fees, payments, disputes, invoices (issued copies) | **7 years** from the work or issue date | `RETAIN_BILLING_YEARS` | Strictest common US rule; the ABA model is 5. **Never destroyed automatically:** they are listed in Settings and destroyed only when you type the cutoff date |
 | Email body text (logged / not billable) | 90 days | `RETAIN_EMAIL_BODY_DAYS` | The time entry and email metadata are the billing record; the full body stays in your mail system |
 | Email body text (never reviewed) | 365 days | `RETAIN_UNREVIEWED_EMAIL_BODY_DAYS` | |
 | Emails marked "Not billable" | 30 days | `RETAIN_IGNORED_EMAIL_DAYS` | Not needed at all |

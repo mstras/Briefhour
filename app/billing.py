@@ -140,9 +140,11 @@ def number_draft(inv_id: int) -> list[int]:
         for n, (s, cents) in enumerate(zip(split[1:], parts[1:]), 2):
             ids.append(conn.execute(
                 "INSERT INTO invoices(number,client_id,matter_id,issued_date,due_date,period_start,period_end,total_cents,status,"
-                "discount_cents,discount_note,split_of,share_bp) VALUES(?,?,?,?,?,?,?,?,'issued',?,?,?,?)",
+                "discount_cents,discount_note,split_of,share_bp,replaces_id) VALUES(?,?,?,?,?,?,?,?,'issued',?,?,?,?,?)",
                 (f"{today.year}-{last + n:04d}", s["client_id"], inv["matter_id"], today.isoformat(), due, inv["period_start"],
-                 inv["period_end"], cents, inv["discount_cents"], inv["discount_note"], inv_id, s["bp"])).lastrowid)
+                 inv["period_end"], cents, inv["discount_cents"], inv["discount_note"], inv_id, s["bp"],
+                 (conn.execute("SELECT id FROM invoices WHERE split_of=? AND client_id=?", (inv["replaces_id"], s["client_id"])).fetchone() or [None])[0]
+                 if inv["replaces_id"] else None)).lastrowid)
         conn.commit()
         return ids
     finally:
@@ -186,10 +188,46 @@ def void_invoice(ids: list[int], reason: str | None = None) -> bool:
             conn.execute(_RELEASE, (i,))
             conn.execute("UPDATE expenses SET invoice_id=NULL WHERE invoice_id=?", (i,))
             conn.execute("UPDATE fees SET invoice_id=NULL WHERE invoice_id=?", (i,))
-        conn.execute(f"UPDATE invoices SET status='void', voided_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), void_reason=? WHERE id IN ({marks})",
-                     (reason, *ids))
+        _mark_void(conn, ids, reason, "voided")
         conn.commit()
         return True
+    finally:
+        conn.close()
+
+
+def _mark_void(conn, ids: list[int], reason: str | None, outcome: str) -> None:
+    marks = ",".join("?" * len(ids))
+    conn.execute(f"UPDATE invoices SET status='void', voided_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), void_reason=? WHERE id IN ({marks})", (reason, *ids))
+    conn.execute(f"UPDATE disputes SET status='closed', outcome=?, closed_date=? WHERE status!='closed' AND invoice_id IN ({marks})",
+                 (outcome, dt.date.today().isoformat(), *ids))
+
+
+def rebill(ids: list[int], root: int, reason: str) -> int:
+    """Void a bill (every payer's, if split) and move its work onto a new draft, keeping write-downs, wording and discount."""
+    marks = ",".join("?" * len(ids))
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        inv = conn.execute("SELECT * FROM invoices WHERE id=? AND status='issued'", (root,)).fetchone()
+        if not inv:
+            raise ValueError("That bill is no longer active.")
+        if conn.execute(f"SELECT 1 FROM payments WHERE reversed_at IS NULL AND invoice_id IN ({marks})", ids).fetchone():
+            raise ValueError("Payments are recorded against this bill. Reverse them first.")
+        if not inv["matter_id"] and conn.execute(
+                "SELECT 1 FROM matters m WHERE m.split IS NOT NULL AND (EXISTS(SELECT 1 FROM time_entries t WHERE t.invoice_id=? AND t.matter_id=m.id) OR "
+                "EXISTS(SELECT 1 FROM expenses x WHERE x.invoice_id=? AND x.matter_id=m.id) OR EXISTS(SELECT 1 FROM fees f WHERE f.invoice_id=? AND f.matter_id=m.id))",
+                (root,) * 3).fetchone():
+            raise ValueError("A matter on this bill now has several payers. Void the bill, then bill that matter separately.")
+        new = conn.execute("INSERT INTO invoices(number,client_id,matter_id,issued_date,period_start,period_end,total_cents,status,discount_cents,discount_note,replaces_id) "
+                           "VALUES('DRAFT-'||lower(hex(randomblob(8))),?,?,?,?,?,0,'draft',?,?,?)",
+                           (inv["client_id"], inv["matter_id"], dt.date.today().isoformat(), inv["period_start"], inv["period_end"],
+                            inv["discount_cents"], inv["discount_note"], root)).lastrowid
+        for table in ("time_entries", "expenses", "fees"):
+            conn.execute(f"UPDATE {table} SET invoice_id=? WHERE invoice_id=?", (new, root))
+        _mark_void(conn, ids, reason, "rebilled")
+        conn.execute("UPDATE invoices SET number='DRAFT-'||id, total_cents=? WHERE id=?", (totals(conn, new)["total_cents"], new))
+        conn.commit()
+        return new
     finally:
         conn.close()
 
@@ -269,6 +307,7 @@ def invoice_data(inv_id: int) -> dict:
     due = inv["total_cents"] if inv["share_bp"] is not None else t["total_cents"]
     return {"inv": {**inv, "total_cents": due}, "client": client, "flat": flat, "full_cents": t["total_cents"],
             "share": f"{inv['share_bp'] / 100:g}%" if inv["share_bp"] is not None else None,
+            "replaces": (db.query("SELECT number FROM invoices WHERE id=?", (inv["replaces_id"],), one=True) or {}).get("number") if inv["replaces_id"] else None,
             "due_date": inv["due_date"] if config.source("PAYMENT_DAYS") != "default" else None,
             "pay_link": payment_link(inv["number"], due) if inv["status"] == "issued" else "", "lines": lines, "groups": groups, "firm": f,
             "expenses": expenses, "fees_cents": t["fees_cents"], "expenses_cents": t["expenses_cents"],

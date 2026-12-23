@@ -21,7 +21,8 @@ from . import crypto, db
 log = logging.getLogger("webhooks")
 EVENTS = ["expense.created", "expense.updated", "expense.deleted", "client.created", "client.updated", "matter.created", "matter.updated",
           "time_entry.created", "time_entry.updated", "time_entry.deleted",
-          "invoice.created", "invoice.voided", "flat_fee.created", "flat_fee.deleted", "payment.recorded", "payment.reversed", "ping"]
+          "invoice.created", "invoice.voided", "flat_fee.created", "flat_fee.deleted", "payment.recorded", "payment.reversed",
+          "dispute.opened", "dispute.appealed", "dispute.closed", "ping"]
 MAX_ATTEMPTS = 8
 _wake = threading.Event()
 

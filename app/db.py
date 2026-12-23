@@ -183,6 +183,39 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_invoice ON payments(invoice_id);
 
+-- A bill the client sent back (rejected) or won't pay in full (reduced). At most one open per invoice.
+CREATE TABLE IF NOT EXISTS disputes (
+    id           INTEGER PRIMARY KEY,
+    invoice_id   INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,                     -- reduced | rejected
+    status       TEXT NOT NULL DEFAULT 'open',      -- open | appealed | closed
+    outcome      TEXT,                              -- settled | resubmitted | rebilled | voided | withdrawn
+    notice_date  TEXT NOT NULL,
+    respond_by   TEXT,
+    appealed_date TEXT,
+    closed_date  TEXT,
+    reference    TEXT,
+    reason       TEXT,                              -- for a rejected bill; reduced lines carry their own
+    note         TEXT,
+    user_id      INTEGER REFERENCES users(id),
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS disputes_open ON disputes(invoice_id) WHERE status!='closed';
+CREATE TABLE IF NOT EXISTS dispute_items (
+    id           INTEGER PRIMARY KEY,
+    dispute_id   INTEGER NOT NULL REFERENCES disputes(id) ON DELETE CASCADE,
+    line_type    TEXT NOT NULL,                     -- fee | flat_fee | expense | invoice (the whole bill)
+    line_id      INTEGER,
+    work_date    TEXT,
+    description  TEXT,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    reason       TEXT NOT NULL,
+    client_note  TEXT,
+    response     TEXT,
+    recovered_cents INTEGER                         -- set when settled
+);
+CREATE INDEX IF NOT EXISTS dispute_items_dispute ON dispute_items(dispute_id);
+
 -- One read-only calendar per person, used only to find meetings with no time logged.
 CREATE TABLE IF NOT EXISTS calendar_sources (
     user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -287,7 +320,7 @@ CREATE INDEX IF NOT EXISTS deliveries_due ON webhook_deliveries(status, next_at)
 
 # Entities exposed to other systems get a stable public uid, updated_at and deletion tombstones.
 TRACKED = {"clients": "client", "matters": "matter", "time_entries": "time_entry", "invoices": "invoice",
-           "match_rules": "rule", "users": "user", "expenses": "expense", "fees": "flat_fee", "payments": "payment"}
+           "match_rules": "rule", "users": "user", "expenses": "expense", "fees": "flat_fee", "payments": "payment", "disputes": "dispute"}
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 _UUID = ("lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||"
          "substr('89ab',1+(abs(random())%4),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))")
@@ -340,6 +373,8 @@ _COLUMNS = [
     ("matters", "flat_fee", "INTEGER NOT NULL DEFAULT 0"),  # 1 = time is covered by a flat fee and isn't billed by the hour
     ("matters", "split", "TEXT"),                         # JSON [{client_id, bp}]: who pays what share, in 1/100 of a percent
     ("invoices", "due_date", "TEXT"), ("invoices", "reminded_at", "TEXT"), ("invoices", "fees_snapshot", "TEXT"),
+    ("payments", "dispute_id", "INTEGER"),                # a write-off made by settling a dispute
+    ("invoices", "replaces_id", "INTEGER"),               # the rejected invoice this one was rebilled from
     ("invoices", "split_of", "INTEGER"),                  # the invoice that carries the time, for the other payers' bills
     ("invoices", "share_bp", "INTEGER"),                  # this payer's share, when a bill is split
     ("emails", "logged_entry_id", "INTEGER"),             # the entry that covers this email, when several share one

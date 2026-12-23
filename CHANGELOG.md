@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.5 — 2026-12-23
+
+Rejected and reduced bills, and reports for partners.
+
+### Upgrading from 0.5.0
+Make an encrypted backup, then pull and restart. The database is updated on first start. No settings change.
+
+### Added
+- **Disputes:** record what a client cut, line by line, with the reason and reply deadline. Prepare the appeal, then settle:
+  what they agree to pay stays owed and the rest is written off
+- **Rejected bills:** mark one as sent again, or **Fix and rebill** to void it and correct the same work on a new draft,
+  keeping write-downs and wording. The new invoice shows which one it replaces
+- **Reports:** hours, bills, money received and write-offs by month; what became of the time by person, client or matter,
+  with CSV download; why clients cut bills; what flat fees work out to per hour
+- API: disputes, the time report and new webhook events; a `disputes` export table; `disputed` on invoices
+
+### Behavior to know about
+- Reminders leave out disputed amounts, and statements mark them "under review"
+- A payment can't cover an amount in dispute until the dispute is settled. The API answers 409 in that case
+- Administrators, attorneys and billing staff can see reports covering everyone. Paralegals can't
+
 ## 0.5.0 — 2026-12-23
 
 Getting paid: payments, overdue bills, flat fees and shared bills. Missed time now covers meetings.

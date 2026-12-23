@@ -22,11 +22,11 @@ def state(inv: dict, today: str | None = None) -> dict:
     due = due_date(inv)
     late = (dt.date.fromisoformat(today or dt.date.today().isoformat()) - dt.date.fromisoformat(due)).days
     st = None if inv["status"] != "issued" else "paid" if bal <= 0 else "overdue" if late > 0 else "partial" if settled else "open"
-    return {"settled_cents": settled, "balance_cents": bal, "due_date": due, "payment_status": st, "days_overdue": max(0, late) if bal > 0 else 0}
+    return {"settled_cents": settled, "balance_cents": bal, "disputed_cents": min(max(bal, 0), inv.get("disputed_cents") or 0), "due_date": due, "payment_status": st, "days_overdue": max(0, late) if bal > 0 else 0}
 
 
 def _open_rows(client_id: int | None = None) -> list[dict]:
-    rows = db.query(f"SELECT i.*, c.name client_name, c.billing_email, m.name matter_name, {_SETTLED} settled_cents FROM invoices i "
+    rows = db.query(f"SELECT i.*, c.name client_name, c.billing_email, m.name matter_name, {_SETTLED} settled_cents, {services.DISPUTED} disputed_cents FROM invoices i "
                     "JOIN clients c ON c.id=i.client_id LEFT JOIN matters m ON m.id=i.matter_id WHERE i.status='issued'"
                     + (" AND i.client_id=?" if client_id else "") + " ORDER BY i.issued_date, i.id", (client_id,) if client_id else ())
     return [r for r in ({**r, **state(r)} for r in rows) if r["balance_cents"] > 0]
@@ -45,17 +45,20 @@ def aging() -> dict:
     total = dict.fromkeys(BUCKETS, 0)
     for r in _open_rows():
         c = by.setdefault(r["client_id"], {"client_id": r["client_id"], "client_name": r["client_name"], "email": r["billing_email"],
-                                           "buckets": dict.fromkeys(BUCKETS, 0), "balance_cents": 0, "overdue_cents": 0, "invoices": 0, "reminded_at": None})
+                                           "buckets": dict.fromkeys(BUCKETS, 0), "balance_cents": 0, "overdue_cents": 0,
+                                           "disputed_cents": 0, "to_chase_cents": 0, "invoices": 0, "reminded_at": None})
         b = _bucket(r["days_overdue"])
         c["buckets"][b] += r["balance_cents"]
         total[b] += r["balance_cents"]
         c["balance_cents"] += r["balance_cents"]
         c["overdue_cents"] += r["balance_cents"] if r["days_overdue"] else 0
+        c["disputed_cents"] += r["disputed_cents"]
+        c["to_chase_cents"] += r["balance_cents"] - r["disputed_cents"] if r["days_overdue"] else 0
         c["invoices"] += 1
         c["reminded_at"] = max(filter(None, (c["reminded_at"], r["reminded_at"])), default=None)
     rows = sorted(by.values(), key=lambda c: (-c["overdue_cents"], -c["balance_cents"]))
     return {"buckets": list(BUCKETS), "clients": rows, "totals": total, "balance_cents": sum(total.values()),
-            "overdue_cents": sum(c["overdue_cents"] for c in rows)}
+            "overdue_cents": sum(c["overdue_cents"] for c in rows), "disputed_cents": sum(c["disputed_cents"] for c in rows)}
 
 
 # ---------------------------------------------------------------- payments
@@ -69,7 +72,7 @@ def payment_out(p: dict) -> dict:
             "client_id": p["client_id"], "client_uid": p["client_uid"], "client_name": p["client_name"], "kind": p["kind"],
             "paid_date": p["paid_date"], "amount_cents": p["amount_cents"], "amount": f"{p['amount_cents'] / 100:.2f}", "currency": services.currency(),
             "method": p["method"], "reference": p["reference"], "note": p["note"], "recorded_by": p["user_name"],
-            "reversed": p["reversed_at"] is not None, "reversed_at": p["reversed_at"], "reverse_reason": p["reverse_reason"],
+            "dispute_id": p["dispute_id"], "reversed": p["reversed_at"] is not None, "reversed_at": p["reversed_at"], "reverse_reason": p["reverse_reason"],
             "created_at": services.iso(p["created_at"]), "updated_at": p["updated_at"]}
 
 
@@ -103,7 +106,7 @@ def record(items: list[dict]) -> list[dict]:
             if kind == "writeoff" and not note:
                 raise services.Invalid("Give a reason for the write-off")
             day = services._date(d.get("paid_date"))
-            i = conn.execute(f"SELECT i.*, {_SETTLED} settled FROM invoices i WHERE i.id=?", (d["invoice_id"],)).fetchone()
+            i = conn.execute(f"SELECT i.*, {_SETTLED} settled, {services.DISPUTED} disputed FROM invoices i WHERE i.id=?", (d["invoice_id"],)).fetchone()
             if not i or i["status"] == "draft":
                 raise services.NotFound(f"invoice {d['invoice_id']}")
             if i["status"] == "void":
@@ -119,6 +122,9 @@ def record(items: list[dict]) -> list[dict]:
             if amt > bal:
                 raise services.Invalid(f"That is more than the ${bal / 100:,.2f} still owed on invoice {i['number']}. Money paid in advance "
                                        "belongs in your trust account, which Briefhour doesn't track.")
+            if amt > bal - min(bal, i["disputed"]):
+                raise services.Conflict(f"${min(bal, i['disputed']) / 100:,.2f} of invoice {i['number']} is in dispute. Settle that under Disputes first; "
+                                        "whatever the client agreed to pay can then be recorded.")
             ids.append(conn.execute("INSERT INTO payments(invoice_id,kind,paid_date,amount_cents,method,reference,note,user_id) VALUES(?,?,?,?,?,?,?,?)",
                                     (i["id"], kind, day, amt, method if kind == "payment" else None, (d.get("reference") or "").strip()[:100] or None,
                                      note, me)).lastrowid)
@@ -141,6 +147,11 @@ def reverse(pid: int, reason: str | None) -> dict:
     try:
         n = conn.execute("UPDATE payments SET reversed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), reverse_reason=? WHERE id=? AND reversed_at IS NULL",
                          (reason, pid)).rowcount
+        if n and p["dispute_id"]:   # undoing a settlement: the dispute is open again
+            if conn.execute("SELECT 1 FROM disputes WHERE invoice_id=? AND status!='closed'", (p["invoice_id"],)).fetchone():
+                raise services.Conflict("This invoice has a newer open dispute. Close that one first.")
+            conn.execute("UPDATE disputes SET status='open', outcome=NULL, closed_date=NULL WHERE id=?", (p["dispute_id"],))
+            conn.execute("UPDATE dispute_items SET recovered_cents=NULL WHERE dispute_id=?", (p["dispute_id"],))
         conn.execute("UPDATE invoices SET status=status WHERE id=?", (p["invoice_id"],))
         conn.commit()
     finally:
@@ -174,9 +185,10 @@ def statement_html(cid: int) -> str:
 def reminder(cid: int) -> dict:
     """Wording for a person to check and send. Lists overdue bills only."""
     c, f = _client(cid), billing.firm()
-    rows = [r for r in _open_rows(cid) if r["days_overdue"]]
+    # never chase what the client is disputing
+    rows = [{**r, "balance_cents": r["balance_cents"] - r["disputed_cents"]} for r in _open_rows(cid) if r["days_overdue"] and r["balance_cents"] > r["disputed_cents"]]
     if not rows:
-        raise services.Invalid("Nothing is overdue for this client")
+        raise services.Invalid("Nothing is overdue for this client, apart from any amounts in dispute")
     total = sum(r["balance_cents"] for r in rows)
     lines = []
     for r in rows:

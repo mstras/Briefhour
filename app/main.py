@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import accounts, ai, api_v1, audit, billing, calendars, crypto, guidelines, receivables, retention, security, db, bill_rules, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks, worklog
+from . import accounts, ai, api_v1, audit, billing, calendars, crypto, disputes, guidelines, receivables, reports, retention, security, db, bill_rules, branding, config, dictation, export, folders, google_oauth, imap_sync, matching, ms_oauth, services, webhooks, worklog
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
 DEV_NO_AUTH = os.environ.get("ALLOW_NO_PASSWORD") == "1"  # local testing only: act as the first administrator
@@ -61,7 +61,8 @@ ROUTE_RULES = [
     (r"^/api/entries(/|$)", None, "time.own|time.edit_all"),
     (r"^/api/(missed|calendar)(/|$)", None, "inbox"),
     (r"^/api/ai/guidelines$", None, "clients.manage"),
-    (r"^/api/(fees|payments|receivables)(/|$)", None, "invoices"),
+    (r"^/api/(fees|payments|receivables|disputes)(/|$)", None, "invoices"),
+    (r"^/api/reports(/|$|\.csv$)", "GET", "reports"),
     (r"^/api/timers(/|$)", None, "time.own"),
     (r"^/api/expenses(/|$)", "GET", "time.own|time.view_all"),
     (r"^/api/expenses(/|$)", None, "time.own|time.edit_all"),
@@ -1406,7 +1407,7 @@ class IssueIn(BaseModel):
 def list_invoices():
     rows = db.query("SELECT i.id, i.number, i.client_id, i.matter_id, i.issued_date, i.due_date, i.reminded_at, i.period_start, i.period_end, "
                     "i.total_cents, i.status, i.split_of, i.share_bp, i.void_reason, c.name client_name, m.name matter_name, "
-                    f"{receivables._SETTLED} settled_cents FROM invoices i JOIN clients c ON c.id=i.client_id "
+                    f"{receivables._SETTLED} settled_cents, {services.DISPUTED} disputed_cents FROM invoices i JOIN clients c ON c.id=i.client_id "
                     "LEFT JOIN matters m ON m.id=i.matter_id ORDER BY i.status='draft' DESC, i.id DESC")
     for r in rows:
         r.update(receivables.state(r))
@@ -1517,6 +1518,112 @@ def create_payment(body: PaymentIn):
 @app.delete("/api/payments/{pid}")
 def reverse_payment(pid: int, reason: str = ""):
     return _svc(receivables.reverse, pid, reason)
+
+
+# ---------- rejected and reduced bills ----------
+class CutIn(BaseModel):
+    line_type: str = "invoice"
+    line_id: int | None = None
+    amount: float | None = None
+    reason: str = "other"
+    client_note: str | None = None
+    response: str | None = None
+
+
+class DisputeIn(BaseModel):
+    invoice_id: int
+    kind: str = "reduced"
+    notice_date: str | None = None
+    respond_by: str | None = None
+    reference: str | None = None
+    reason: str | None = None
+    note: str | None = None
+    items: list[CutIn] = []
+
+
+class ResponseIn(BaseModel):
+    id: int
+    response: str | None = None
+
+
+class DisputeEdit(BaseModel):
+    respond_by: str | None = None
+    note: str | None = None
+    items: list[ResponseIn] = []
+
+
+class RecoveredIn(BaseModel):
+    id: int
+    amount: float = 0
+
+
+class SettleIn(BaseModel):
+    recovered: list[RecoveredIn] = []
+
+
+@app.get("/api/disputes")
+def list_disputes(status: str | None = None, invoice_id: int | None = None):
+    return {"reasons": disputes.REASONS, "disputes": disputes.listing(status, invoice_id)}
+
+
+@app.get("/api/disputes/lines")
+def dispute_lines(invoice_id: int):
+    return _svc(disputes.billed_lines, invoice_id)
+
+
+@app.post("/api/disputes")
+def open_dispute(body: DisputeIn):
+    return _svc(disputes.open_, body.model_dump())
+
+
+@app.patch("/api/disputes/{did}")
+def edit_dispute(did: int, body: DisputeEdit):
+    return _svc(disputes.update, did, body.model_dump(exclude_unset=True))
+
+
+@app.get("/api/disputes/{did}/letter")
+def dispute_letter(did: int):
+    return _svc(disputes.letter, did)
+
+
+@app.post("/api/disputes/{did}/appealed")
+def dispute_appealed(did: int):
+    return _svc(disputes.appealed, did)
+
+
+@app.post("/api/disputes/{did}/settle")
+def dispute_settle(did: int, body: SettleIn):
+    return _svc(disputes.settle, did, {r.id: _cents(r.amount) for r in body.recovered})
+
+
+@app.post("/api/disputes/{did}/resubmitted")
+def dispute_resubmitted(did: int, due_date: str | None = None):
+    return _svc(disputes.resubmitted, did, due_date)
+
+
+@app.post("/api/disputes/{did}/rebill")
+def dispute_rebill(did: int):
+    return _svc(disputes.rebill, did)
+
+
+@app.post("/api/disputes/{did}/withdraw")
+def dispute_withdraw(did: int):
+    return _svc(disputes.withdraw, did)
+
+
+# ---------- reports ----------
+@app.get("/api/reports")
+def get_reports(start: str | None = None, end: str | None = None, by: str = "person"):
+    return {"period": _svc(reports.period, start, end), "work": _svc(reports.work, start, end, by), "flat_fees": reports.flat_fees(),
+            "cuts": _svc(reports.client_cuts, start, end)}
+
+
+@app.get("/api/reports.csv")
+def reports_csv(start: str | None = None, end: str | None = None, by: str = "person"):
+    from . import export
+    rows = _svc(reports.csv_rows, start, end, by)
+    audit.log("report.exported", by=by)
+    return Response(export.to_csv(rows), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="report-by-{by}.csv"'})
 
 
 @app.get("/invoices/statement/{cid}", response_class=HTMLResponse)

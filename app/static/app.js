@@ -45,7 +45,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.data
 function showTab(name) {
   $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
-  Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadTimeTab, clients: renderClients, invoices: loadInvoices, settings: loadSettings })[name]?.()).catch(() => {});
+  Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadTimeTab, clients: renderClients, invoices: loadInvoices, reports: loadReports, settings: loadSettings })[name]?.()).catch(() => {});
 }
 
 // ---------- clients cache / selects ----------
@@ -597,21 +597,22 @@ $("#invViews").onclick = (ev) => { const v = ev.target.dataset.view; if (v) { in
 $("#ivFilter").onchange = () => renderInvoices();
 async function loadInvoices() {
   $$("#invViews button").forEach((b) => b.classList.toggle("on", b.dataset.view === invView));
-  $("#iv-list").classList.toggle("hidden", invView !== "list"); $("#iv-owed").classList.toggle("hidden", invView !== "owed");
-  if (invView === "owed") return loadOwed();
+  $("#iv-list").classList.toggle("hidden", invView !== "list"); $("#iv-owed").classList.toggle("hidden", invView !== "owed"); $("#iv-disputes").classList.toggle("hidden", invView !== "disputes");
+  dispCount(); if (invView === "owed") return loadOwed(); if (invView === "disputes") return loadDisputes();
   INVS = await api("/api/invoices"); renderInvoices();
 }
 function renderInvoices() {
   const want = $("#ivFilter").value;
   const rows = INVS.filter((i) => !want || (want === "open" ? i.balance_cents > 0 : i.payment_status === want));
   $("#invRows").innerHTML = rows.map((i) => { const dr = i.status === "draft", open = i.balance_cents > 0; return `<tr class="${i.status === "void" ? "muted" : ""}">
-    <td>${open ? `<input type="checkbox" data-pick="${i.id}" aria-label="Select invoice ${esc(i.number)}">` : ""}</td>
+    <td>${open && !i.disputed_cents ? `<input type="checkbox" data-pick="${i.id}" aria-label="Select invoice ${esc(i.number)}">` : ""}</td>
     <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td>
     <td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}${i.share_percent ? ` · ${i.share_percent}% share` : ""}</div>` : ""}</td>
     <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
-    <td class="num">${i.status !== "issued" ? "" : `${money(i.balance_cents)}<div>${payTag(i)}</div>`}</td>
+    <td class="num">${i.status !== "issued" ? "" : `${money(i.balance_cents)}<div>${payTag(i)}${i.disputed_cents ? ` <span class="tag draft">${i.disputed_cents >= i.balance_cents ? "In dispute" : money(i.disputed_cents) + " in dispute"}</span>` : ""}</div>`}</td>
     <td class="num">${dr ? `<button data-draft="${i.id}">Review</button>` : `${i.status === "issued" ? `<button class="${open ? "" : "ghost"}" data-pay="${i.id}">${open ? "Payment" : "Payments"}</button> ` : ""}<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
       <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
+      ${open ? `<button class="ghost" data-dispute="${i.id}">Dispute</button>` : ""}
       ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}`}</td></tr>`; }).join("") || `<tr><td colspan="7" class="muted">${want ? "None." : "No invoices yet."}</td></tr>`;
   bulkBtn();
 }
@@ -630,10 +631,10 @@ let PAY = null;
 async function openPay(id) {
   PAY = INVS.find((i) => i.id == id); const list = await api("/api/payments?invoice_id=" + id), f = $("#payForm");
   $("#payTitle").textContent = `Invoice ${PAY.number} · ${PAY.client_name}`;
-  $("#payList").innerHTML = `<p>Billed ${money(PAY.total_cents)} · <b>${money(PAY.balance_cents)} owed</b> · due ${esc(PAY.due_date)}</p>` + (list.length ? `<table class="grid">${list.map((p) => `<tr class="${p.reversed ? "muted struck" : ""}"><td>${esc(p.paid_date)}</td>
+  $("#payList").innerHTML = `<p>Billed ${money(PAY.total_cents)} · <b>${money(PAY.balance_cents)} owed</b> · due ${esc(PAY.due_date)}</p>${PAY.disputed_cents ? `<div class="issue-box">${money(PAY.disputed_cents)} is in dispute. Settle that under Disputes before recording it here.</div>` : ""}` + (list.length ? `<table class="grid">${list.map((p) => `<tr class="${p.reversed ? "muted struck" : ""}"><td>${esc(p.paid_date)}</td>
     <td>${p.kind === "writeoff" ? "Write-off" : "Payment"}${p.method ? `, ${esc(p.method)}` : ""}${p.reference ? ` ${esc(p.reference)}` : ""}<div class="small muted">${esc([p.note, p.recorded_by && "by " + p.recorded_by, p.reversed && "Reversed: " + p.reverse_reason].filter(Boolean).join(" · "))}</div></td>
     <td class="num amt">${money(p.amount_cents)}</td><td class="num">${p.reversed ? "" : `<button class="linkbtn" data-rev="${p.id}">Reverse</button>`}</td></tr>`).join("")}</table>` : "");
-  f.classList.toggle("hidden", PAY.balance_cents <= 0); f.reset(); f.amount.value = (PAY.balance_cents / 100).toFixed(2); f.amount.max = f.amount.value; f.paid_date.value = today(); payKind();
+  f.classList.toggle("hidden", PAY.balance_cents - PAY.disputed_cents <= 0); f.reset(); f.amount.value = ((PAY.balance_cents - PAY.disputed_cents) / 100).toFixed(2); f.amount.max = f.amount.value; f.paid_date.value = today(); payKind();
   if (!$("#payDlg").open) $("#payDlg").showModal();
 }
 const payKind = () => { const w = $("#payForm").kind.value === "writeoff"; $$(".payOnly").forEach((x) => x.classList.toggle("hidden", w)); $("#payForm").note.required = w; };
@@ -655,23 +656,24 @@ $("#payList").onclick = async (ev) => {
 // ---------- owed ----------
 async function loadOwed() {
   const a = await api("/api/receivables");
-  $("#owedSummary").innerHTML = a.clients.length ? `<b>${money(a.balance_cents)}</b> owed · <b class="${a.overdue_cents ? "warn-text" : ""}">${money(a.overdue_cents)}</b> overdue` : "";
-  $("#owedRows").innerHTML = a.clients.map((c) => `<tr><td>${esc(c.client_name)}<div class="muted small">${c.invoices} invoice${c.invoices === 1 ? "" : "s"}${c.reminded_at ? ` · reminded ${new Date(c.reminded_at).toLocaleDateString()}` : ""}</div></td>
+  $("#owedSummary").innerHTML = a.clients.length ? `<b>${money(a.balance_cents)}</b> owed · <b class="${a.overdue_cents ? "warn-text" : ""}">${money(a.overdue_cents)}</b> overdue${a.disputed_cents ? ` · ${money(a.disputed_cents)} in dispute` : ""}` : "";
+  $("#owedRows").innerHTML = a.clients.map((c) => `<tr><td>${esc(c.client_name)}<div class="muted small">${c.invoices} invoice${c.invoices === 1 ? "" : "s"}${c.disputed_cents ? ` · ${money(c.disputed_cents)} in dispute` : ""}${c.reminded_at ? ` · reminded ${new Date(c.reminded_at).toLocaleDateString()}` : ""}</div></td>
     ${a.buckets.map((b) => `<td class="num ${b !== "current" && c.buckets[b] ? "late" : ""}">${c.buckets[b] ? money(c.buckets[b]) : "–"}</td>`).join("")}<td class="num"><b>${money(c.balance_cents)}</b></td>
-    <td class="num"><a class="button ghost" target="_blank" href="/invoices/statement/${c.client_id}">Statement</a> ${c.overdue_cents ? `<button data-rem="${c.client_id}">Reminder</button>` : ""}</td></tr>`).join("")
+    <td class="num"><a class="button ghost" target="_blank" href="/invoices/statement/${c.client_id}">Statement</a> ${c.to_chase_cents ? `<button data-rem="${c.client_id}">Reminder</button>` : ""}</td></tr>`).join("")
     + (a.clients.length ? `<tr class="total"><td>All clients</td>${a.buckets.map((b) => `<td class="num">${a.totals[b] ? money(a.totals[b]) : "–"}</td>`).join("")}<td class="num">${money(a.balance_cents)}</td><td></td></tr>` : `<tr><td colspan="8" class="muted">Nothing is owed.</td></tr>`);
 }
-let REM = null;
+let REM = null, REMDONE = null;
 $("#owedRows").onclick = async (ev) => {
   const id = ev.target.dataset.rem; if (!id) return;
-  try { const r = await api(`/api/receivables/${id}/reminder`); REM = id; $("#remTo").value = r.to; $("#remSubj").value = r.subject; $("#remBody").value = r.body; $("#remDlg").showModal(); } catch (err) { toast(err.message, 5000); }
+  try { const r = await api(`/api/receivables/${id}/reminder`); REM = id; REMDONE = reminded; $("#remTitle").textContent = "Reminder"; $("#remTo").value = r.to; $("#remSubj").value = r.subject; $("#remBody").value = r.body; $("#remDlg").showModal(); } catch (err) { toast(err.message, 5000); }
 };
 const reminded = async () => { try { await api(`/api/receivables/${REM}/reminded`, { method: "POST" }); } catch {} loadOwed().catch(() => {}); };
-$("#remCopy").onclick = async () => { try { await navigator.clipboard.writeText($("#remBody").value); toast("Copied"); reminded(); } catch { $("#remBody").select(); toast("Press Ctrl/⌘+C to copy"); } };
-$("#remOpen").onclick = () => { location.href = `mailto:${encodeURIComponent($("#remTo").value).replace(/%40/g, "@")}?subject=${encodeURIComponent($("#remSubj").value)}&body=${encodeURIComponent($("#remBody").value.replace(/\n/g, "\r\n"))}`; reminded(); };
+$("#remCopy").onclick = async () => { try { await navigator.clipboard.writeText($("#remBody").value); toast("Copied"); REMDONE(); } catch { $("#remBody").select(); toast("Press Ctrl/⌘+C to copy"); } };
+$("#remOpen").onclick = () => { location.href = `mailto:${encodeURIComponent($("#remTo").value).replace(/%40/g, "@")}?subject=${encodeURIComponent($("#remSubj").value)}&body=${encodeURIComponent($("#remBody").value.replace(/\n/g, "\r\n"))}`; REMDONE(); };
 $("#invRows").addEventListener("click", async (ev) => {
   if (ev.target.dataset.draft) return openDraft(+ev.target.dataset.draft);
   if (ev.target.dataset.pay) return openPay(+ev.target.dataset.pay).catch((err) => toast(err.message, 5000));
+  if (ev.target.dataset.dispute) return openDispute(+ev.target.dataset.dispute).catch((err) => toast(err.message, 5000));
   const id = ev.target.dataset.void;
   if (!id) return;
   const shared = INVS.find((i) => i.id == id)?.share_percent;
@@ -680,6 +682,138 @@ $("#invRows").addEventListener("click", async (ev) => {
   try { await api(`/api/invoices/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" }); } catch (err) { toast(err.message, 5000); }
   loadInvoices(); loadClients();
 });
+
+// ---------- rejected and reduced bills ----------
+let DISP = null, DREASONS = {};
+const OUTCOMES = { settled: "Settled", resubmitted: "Resubmitted", rebilled: "Rebilled", voided: "Bill voided" };
+async function dispCount() { try { const r = await api("/api/disputes?status=open", { bg: true }); DREASONS = r.reasons; $("#dispTab").innerHTML = `Disputes${r.disputes.length ? ` <span class="badge">${r.disputes.length}</span>` : ""}`; } catch {} }
+$("#dpFilter").onchange = () => loadDisputes().catch(() => {});
+const dueNote = (d) => d.days_to_respond === null ? "" : `<div class="${d.days_to_respond <= 5 ? "issue-line" : "small muted"}">${d.days_to_respond < 0 ? `Reply was due ${esc(d.respond_by)}` : d.days_to_respond === 0 ? "Reply due today" : `${d.days_to_respond} day${d.days_to_respond === 1 ? "" : "s"} left to reply`}</div>`;
+async function loadDisputes() {
+  const v = $("#dpFilter").value, r = await api("/api/disputes" + (v ? "?status=" + v : "")); DREASONS = r.reasons;
+  $("#dpRows").innerHTML = r.disputes.map((d) => `<tr><td>${esc(d.invoice_number)}<div class="muted small">${esc(d.client_name)}${d.matter_name ? " · " + esc(d.matter_name) : ""}</div></td>
+    <td>${d.kind === "rejected" ? "Whole bill sent back" : `${d.items.length} line${d.items.length === 1 ? "" : "s"} reduced`}<div class="muted small">${esc(d.kind === "rejected" ? DREASONS[d.reason] : [...new Set(d.items.map((x) => x.reason_label))].join(", "))} · ${esc(d.notice_date)}</div></td>
+    <td class="num">${money(d.cut_cents)}</td><td class="num">${d.recovered_cents === null ? "–" : money(d.recovered_cents)}</td>
+    <td>${d.status === "closed" ? `<span class="tag">${OUTCOMES[d.outcome]}</span>` : d.status === "appealed" ? `<span class="tag draft">Appealed ${esc(d.appealed_date)}</span>` : `<span class="tag none">To answer</span>${dueNote(d)}`}</td>
+    <td class="num"><button class="${d.status === "closed" ? "ghost" : ""}" data-disp="${d.id}" data-inv="${d.invoice_id}">Open</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">${v === "open" ? "No open disputes." : "None."}</td></tr>`;
+}
+$("#dpRows").onclick = (ev) => { const b = ev.target.dataset; if (b.disp) showDispute(+b.disp, +b.inv).catch((err) => toast(err.message, 5000)); };
+async function showDispute(id, inv) { DISP = (await api("/api/disputes?invoice_id=" + inv)).disputes.find((d) => d.id === id); renderDispute(); if (!$("#dispDlg").open) $("#dispDlg").showModal(); }
+async function openDispute(iid) {
+  const i = INVS.find((x) => x.id === iid), r = await api("/api/disputes?invoice_id=" + iid); DREASONS = r.reasons;
+  const cur = r.disputes.find((d) => d.status !== "closed"); if (cur) return showDispute(cur.id, iid);
+  const lines = await api("/api/disputes/lines?invoice_id=" + iid);
+  const opts = Object.entries(DREASONS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#dispTitle").textContent = `Invoice ${i.number} · ${i.client_name}`;
+  $("#dispBody").innerHTML = `<form id="dispNew">
+    <label class="check"><input type="radio" name="kind" value="reduced" checked> The client won't pay part of it</label>
+    <label class="check"><input type="radio" name="kind" value="rejected" ${i.settled_cents ? "disabled" : ""}> The whole bill was sent back${i.settled_cents ? " (not available: part is already paid)" : ""}</label>
+    <div class="row"><label>Date of notice <input type="date" name="notice_date" value="${today()}" required></label><label>Reply by <input type="date" name="respond_by"></label><label>Their reference <input name="reference" maxlength="100"></label></div>
+    <div id="dnLines"><p class="muted small">Tick each line they cut and enter how much came off.</p>
+      <div class="scroll cutlist"><table class="grid">${[...lines.map((l) => ({ ...l, label: `${esc(l.work_date)}${l.who ? " · " + esc(l.who) : ""}${l.hours ? ` · ${esc(l.hours)}h` : ""}` })), { line_type: "invoice", line_id: "", description: "A cut to the whole bill, such as a percentage", max_cents: i.balance_cents, label: "Whole bill", blank: true }]
+        .map((l) => `<tr data-type="${l.line_type}" data-id="${l.line_id}"><td><input type="checkbox" data-f="on" aria-label="Cut this line"></td><td><div class="muted small">${l.label}</div>${esc(l.description)}<div class="muted small">Billed ${money(l.max_cents)}</div></td>
+          <td class="cutcell hidden"><input type="number" data-f="amt" min="0.01" step="0.01" max="${(l.max_cents / 100).toFixed(2)}" value="${l.blank ? "" : (l.max_cents / 100).toFixed(2)}" aria-label="Amount cut"><select data-f="reason" aria-label="Reason">${opts}</select></td></tr>`).join("")}</table></div>
+      <p><b id="dnSum"></b></p></div>
+    <div id="dnRej" class="hidden"><label>Why <select name="reason">${opts}</select></label></div>
+    <label>Notes <textarea name="note" rows="2" maxlength="2000"></textarea></label>
+    <div class="actions"><button>Save</button></div></form>`;
+  const f = $("#dispNew"), rows = () => $$("#dnLines tr").filter((t) => $('[data-f="on"]', t).checked);
+  const sync = () => {
+    const rej = f.kind.value === "rejected"; $("#dnLines").classList.toggle("hidden", rej); $("#dnRej").classList.toggle("hidden", !rej);
+    $$("#dnLines tr").forEach((t) => { const on = !rej && $('[data-f="on"]', t).checked; $(".cutcell", t).classList.toggle("hidden", !on); $('[data-f="amt"]', t).disabled = !on; $('[data-f="amt"]', t).required = on; });
+    $("#dnSum").textContent = rows().length ? `Cut: ${money(rows().reduce((a, t) => a + Math.round((+$('[data-f="amt"]', t).value || 0) * 100), 0))} of ${money(i.balance_cents)} owed` : "";
+  };
+  f.addEventListener("input", sync); sync();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault(); const b = f.querySelector(".actions button"); b.disabled = true;
+    const items = rows().map((t) => ({ line_type: t.dataset.type, line_id: +t.dataset.id || null, amount: +$('[data-f="amt"]', t).value, reason: $('[data-f="reason"]', t).value }));
+    try {
+      const d = await api("/api/disputes", { method: "POST", body: { invoice_id: iid, kind: f.kind.value, notice_date: f.notice_date.value, respond_by: f.respond_by.value || null, reference: f.reference.value || null, reason: f.reason.value, note: f.note.value || null, items: f.kind.value === "rejected" ? [] : items } });
+      toast("Dispute recorded"); DISP = d; renderDispute(); loadInvoices(); loadClients();
+    } catch (err) { toast(err.message, 7000); b.disabled = false; }
+  };
+  $("#dispDlg").showModal();
+}
+function renderDispute() {
+  const d = DISP, live = d.status !== "closed", red = d.kind === "reduced";
+  $("#dispTitle").textContent = `Invoice ${d.invoice_number} · ${d.client_name}`;
+  $("#dispBody").innerHTML = `<p>${red ? `Client cut <b>${money(d.cut_cents)}</b>` : `<b>Whole bill sent back</b> (${esc(DREASONS[d.reason])})`} · notice ${esc(d.notice_date)}${d.reference ? ` · ref. ${esc(d.reference)}` : ""}${d.appealed_date ? ` · appealed ${esc(d.appealed_date)}` : ""}</p>
+    ${live && d.respond_by ? `<p class="small">Reply by ${esc(d.respond_by)} ${dueNote(d)}</p>` : ""}${d.note ? `<p class="muted small">${esc(d.note)}</p>` : ""}
+    ${!live ? `<p><span class="tag">${OUTCOMES[d.outcome]}</span> ${esc(d.closed_date)}${d.outcome === "settled" ? ` · recovered ${money(d.recovered_cents)}, wrote off ${money(d.written_off_cents)}` : ""}</p>` : ""}
+    ${red ? `${live ? '<p class="muted small">Write your answer to each cut for the appeal. Once the client decides, enter what they agreed to pay after all and settle.</p>' : ""}
+    ${d.items.map((x) => `<div class="cut" data-item="${x.id}"><div class="mhead"><span>${esc(x.description)}</span><span class="muted small">${x.work_date ? esc(x.work_date) + " · " : ""}cut ${money(x.amount_cents)} · ${esc(x.reason_label)}</span></div>
+      ${live ? `<textarea rows="2" data-f="resp" placeholder="Your answer (optional)" aria-label="Your answer">${esc(x.response || "")}</textarea>
+        <label class="small">Client agreed to pay $ <input type="number" data-f="rec" min="0" step="0.01" max="${(x.amount_cents / 100).toFixed(2)}" value="0.00"></label>` : `${x.response ? `<div class="small">${esc(x.response)}</div>` : ""}<div class="small muted">Recovered ${money(x.recovered_cents || 0)}</div>`}</div>`).join("")}` : ""}
+    ${live ? `<p id="dsSum" class="small"></p><div class="actions wrap"><button class="linkbtn plain" data-d="withdraw">Client withdrew it / recorded by mistake</button>
+      ${red ? `<button class="ghost" data-d="letter">Prepare appeal</button><button data-d="settle">Settle</button>` : `<button class="ghost" data-d="resubmitted">I sent it again as is</button><button data-d="rebill">Fix and rebill</button>`}</div>
+      ${red ? "" : '<p class="muted small">“Fix and rebill” voids this bill and puts the same work on a new draft, keeping your write-downs and wording, so you can correct it and issue it under a new number.</p>'}` : ""}`;
+  dispSum();
+}
+const dispRec = () => $$("#dispBody .cut").map((el) => ({ id: +el.dataset.item, amount: +($('[data-f="rec"]', el)?.value || 0) }));
+function dispSum() { const p = $("#dsSum"); if (!p || DISP.kind !== "reduced") return; const r = dispRec().reduce((a, x) => a + Math.round(x.amount * 100), 0); p.innerHTML = `Settling now keeps <b>${money(r)}</b> owed and writes off <b>${money(DISP.cut_cents - r)}</b>.`; }
+$("#dispBody").addEventListener("input", (ev) => { if (ev.target.dataset.f === "rec") dispSum(); });
+async function dispKeep() { const items = $$("#dispBody .cut").map((el) => ({ id: +el.dataset.item, response: $('[data-f="resp"]', el)?.value || null })); if (DISP.status !== "closed" && items.length) DISP = await api(`/api/disputes/${DISP.id}`, { method: "PATCH", body: { items } }); }
+$("#dispDlg").addEventListener("close", () => { if ($("#dispBody .cut textarea")) dispKeep().catch(() => {}); });
+$("#dispBody").addEventListener("click", async (ev) => {
+  const a = ev.target.dataset.d; if (!a) return;
+  const post = (what, body) => api(`/api/disputes/${DISP.id}/${what}`, { method: "POST", body: body || {} });
+  try {
+    if (a === "letter") {
+      await dispKeep(); const r = await api(`/api/disputes/${DISP.id}/letter`), id = DISP.id;
+      REMDONE = async () => { try { await api(`/api/disputes/${id}/appealed`, { method: "POST" }); } catch {} loadInvoices().catch(() => {}); };
+      $("#dispDlg").close(); $("#remTitle").textContent = "Appeal"; $("#remTo").value = r.to; $("#remSubj").value = r.subject; $("#remBody").value = r.body; $("#remDlg").showModal();
+      if (r.unanswered) toast(`${r.unanswered} cut${r.unanswered > 1 ? "s have" : " has"} no answer yet`, 5000);
+      return;
+    }
+    if (a === "settle") {
+      const rec = dispRec(), kept = rec.reduce((x, r) => x + Math.round(r.amount * 100), 0);
+      if (!confirm(`Settle this dispute? ${money(kept)} stays owed and ${money(DISP.cut_cents - kept)} is written off.`)) return;
+      await dispKeep(); await post("settle", { recovered: rec }); toast("Dispute settled");
+    } else if (a === "resubmitted") {
+      const due = prompt("Mark this bill as sent again, unchanged. It counts as owed again.\n\nNew due date (YYYY-MM-DD), or leave blank to keep the old one:", ""); if (due === null) return;
+      await api(`/api/disputes/${DISP.id}/resubmitted${due.trim() ? "?due_date=" + encodeURIComponent(due.trim()) : ""}`, { method: "POST" }); toast("Marked as resubmitted");
+    } else if (a === "rebill") {
+      if (!confirm(`Void invoice ${DISP.invoice_number} and start a new draft with the same work?`)) return;
+      const r = await post("rebill"); $("#dispDlg").close(); invView = "list"; await loadInvoices(); loadClients(); openDraft(r.draft_id); return toast(r.voided > 1 ? "All payers' invoices were voided. Correct this draft and issue it." : "Correct this draft and issue it", 5000);
+    } else if (a === "withdraw") {
+      if (!confirm("Remove this dispute? The full amount counts as owed again.")) return;
+      await post("withdraw"); toast("Dispute removed");
+    }
+    DISP = { ...DISP, status: "closed" }; $("#dispDlg").close(); loadInvoices(); loadClients();
+  } catch (err) { toast(err.message, 7000); }
+});
+
+// ---------- reports ----------
+let rpBy = "person";
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function rpDates() {
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth(), r = $("#rpRange").value;
+  const d = { month: [new Date(y, m, 1), n], last: [new Date(y, m - 1, 1), new Date(y, m, 0)], quarter: [new Date(y, m - m % 3, 1), n], year: [new Date(y, 0, 1), n], lastyear: [new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)] }[r];
+  if (d) { $("#rpStart").value = iso(d[0]); $("#rpEnd").value = iso(d[1]); }
+  $("#rpStart").disabled = $("#rpEnd").disabled = !!d;
+}
+$("#rpRange").onchange = () => { rpDates(); loadReports().catch(() => {}); };
+$("#rpStart").onchange = $("#rpEnd").onchange = () => loadReports().catch((err) => toast(err.message, 5000));
+const pct = (v) => v === null ? "–" : v.toFixed(0) + "%", cash = (c) => c ? money(c) : "–";
+async function loadReports() {
+  if ($("#rpRange").value !== "custom") rpDates();
+  const q = new URLSearchParams({ start: $("#rpStart").value, end: $("#rpEnd").value, by: rpBy }), r = await api("/api/reports?" + q), p = r.period.totals, w = r.work, c = r.cuts;
+  const tile = (l, v, sub = "") => `<div class="tile"><div class="muted small">${l}</div><b>${v}</b><div class="muted small">${sub}</div></div>`;
+  const line = (g, cls = "") => `<tr class="${cls}"><td>${esc(g.name)}${g.client_name ? `<div class="muted small">${esc(g.client_name)}</div>` : ""}</td><td class="num">${hrs(g.tenths)}${g.flat_tenths ? `<div class="muted small">${hrs(g.flat_tenths)} flat fee</div>` : ""}</td><td class="num">${cash(g.worked_cents)}</td><td class="num">${cash(g.unbilled_cents)}</td>
+    <td class="num">${cash(g.written_down_cents)}</td><td class="num">${cash(g.billed_cents)}</td><td class="num">${pct(g.billed_percent)}</td><td class="num">${cash(g.client_cut_cents)}</td><td class="num">${cash(g.collected_cents)}</td><td class="num">${pct(g.collected_percent)}</td></tr>`;
+  $("#rpBody").innerHTML = `<div class="tiles">${tile("Hours worked", hrs(p.tenths))}${tile("Bills issued", money(p.issued_cents))}${tile("Money received", money(p.collected_cents))}${tile("Written off", money(p.written_off_cents), "after billing")}</div>
+    <div class="card"><div class="rp-head"><h3>What became of the time</h3><div class="seg" id="rpBy">${[["person", "People"], ["client", "Clients"], ["matter", "Matters"]].map(([k, v]) => `<button data-by="${k}" class="${rpBy === k ? "on" : ""}">${v}</button>`).join("")}</div><a class="button ghost" href="/api/reports.csv?${q}">Download CSV</a></div>
+      <p class="muted small">For time worked in this period, wherever it stands today. Expenses and flat fees aren't included.</p>
+      <div class="scroll"><table class="grid rp"><thead><tr><th></th><th class="num">Hours</th><th class="num" title="Hours at their recorded rate">Value</th><th class="num">Not yet billed</th><th class="num" title="Reductions, no-charge time and discounts you gave before issuing">Written down</th><th class="num">Billed</th><th class="num" title="Billed, as a share of what that time was worth">Kept</th><th class="num" title="Cut by the client and not recovered">Client cuts</th><th class="num">Collected</th><th class="num" title="Collected, as a share of what was billed">Paid</th></tr></thead>
+      <tbody>${w.rows.length ? w.rows.map((g) => line(g)).join("") + line(w.total, "total") : '<tr><td colspan="10" class="muted">No time in this period.</td></tr>'}</tbody></table></div>
+      <p class="muted small"><b>Kept</b> is billed time against its value. <b>Paid</b> is money received against what was billed. Part payments are shared across a bill's lines.</p></div>
+    <div class="card"><h3>Month by month</h3><div class="scroll"><table class="grid"><thead><tr><th>Month</th><th class="num">Hours worked</th><th class="num">Bills issued</th><th class="num">Received</th><th class="num">Written off</th></tr></thead><tbody>${r.period.months.slice(Math.max(0, r.period.months.findIndex((m) => m.tenths || m.issued_cents || m.collected_cents || m.written_off_cents))).map((m) => `<tr><td>${new Date(m.month + "-15T12:00").toLocaleDateString(undefined, { month: "long", year: "numeric" })}</td><td class="num">${hrs(m.tenths)}</td><td class="num">${cash(m.issued_cents)}</td><td class="num">${cash(m.collected_cents)}</td><td class="num">${cash(m.written_off_cents)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="muted small">By the date each thing happened, so money received may be for earlier bills.</p></div>
+    <div class="card"><h3>Why clients cut bills</h3>${c.reasons.length || c.rejected_count ? `${c.reasons.length ? `<div class="scroll"><table class="grid"><thead><tr><th>Reason</th><th class="num">Lines</th><th class="num">Cut</th><th class="num">Recovered</th><th class="num">Written off</th><th class="num">Still open</th></tr></thead><tbody>${c.reasons.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${x.lines}</td><td class="num">${money(x.cut_cents)}</td><td class="num">${cash(x.recovered_cents)}</td><td class="num">${cash(x.written_off_cents)}</td><td class="num">${cash(x.pending_cents)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${c.rejected_count ? `<p class="small">${c.rejected_count} bill${c.rejected_count === 1 ? " was" : "s were"} sent back whole: ${c.rejected.map((x) => `${esc(x.label)} (${x.bills})`).join(", ")}.</p>` : ""}` : '<p class="muted">No cuts or rejections recorded in this period.</p>'}</div>
+    ${r.flat_fees.length ? `<div class="card"><h3>Flat-fee matters to date</h3><div class="scroll"><table class="grid"><thead><tr><th>Matter</th><th class="num">Fee</th><th class="num">Billed so far</th><th class="num">Hours</th><th class="num">Works out to</th><th class="num">Hours at normal rates</th><th class="num">Difference</th></tr></thead><tbody>${r.flat_fees.map((m) => `<tr><td>${esc(m.name)}<div class="muted small">${esc(m.client_name)}</div></td><td class="num">${money(m.fee_cents)}</td><td class="num">${cash(m.billed_cents)}</td><td class="num">${hrs(m.tenths)}</td><td class="num">${m.effective_rate_cents === null ? "–" : money(m.effective_rate_cents) + "/hr"}</td><td class="num">${cash(m.hourly_value_cents)}</td><td class="num ${m.difference_cents < 0 ? "late" : ""}">${m.difference_cents < 0 ? "−" : "+"}${money(Math.abs(m.difference_cents))}</td></tr>`).join("")}</tbody></table></div><p class="muted small">All time, not just this period.</p></div>` : ""}`;
+}
+$("#rpBody").addEventListener("click", (ev) => { const b = ev.target.dataset.by; if (b) { rpBy = b; loadReports().catch((err) => toast(err.message, 5000)); } });
 
 // ---------- draft bill ----------
 let DRAFT = null;
@@ -1526,7 +1660,7 @@ async function startEnroll(box, done) {
 }
 
 function applyRole() {
-  const vis = { inbox: can("inbox"), time: can("time.own") || can("time.view_all"), clients: can("clients.view"), invoices: can("invoices"), settings: true };
+  const vis = { inbox: can("inbox"), time: can("time.own") || can("time.view_all"), clients: can("clients.view"), invoices: can("invoices"), reports: can("reports"), settings: true };
   $$("nav button").forEach((b) => b.classList.toggle("hidden", !vis[b.dataset.tab]));
   $("#syncBtn").classList.toggle("hidden", !can("inbox"));
   const chip = $("#userChip"), full = document.createElement("span"), short = document.createElement("span");

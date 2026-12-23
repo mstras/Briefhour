@@ -260,3 +260,11 @@ ul.gl { padding-left: 18px; max-height: 260px; overflow: auto; } ul.gl li { marg
 #mbSplit label { display: flex; align-items: center; gap: 5px; margin: 0; flex: none; color: var(--ink); } #mbSplit label input { display: inline-block; margin: 0; }
 #invRows td:nth-child(2), #owedRows .num, .nw { white-space: nowrap; }
 @media (max-width: 760px) { #tab-invoices table.grid { min-width: 720px; } #mbillDlg table.grid td:first-child, #payDlg table.grid td:first-child { white-space: nowrap; } }
+
+/* disputes and reports */
+#dispDlg { width: min(680px, 94vw); } .cutlist { max-height: 340px; overflow: auto; } .cutcell { min-width: 170px; } .cutcell input, .cutcell select { width: 100%; margin-bottom: 4px; }
+.cut { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 6px; } .cut textarea { width: 100%; } .cut label { display: flex; align-items: center; gap: 6px; margin: 0; } .cut label input { width: 100px; margin: 0; }
+.actions.wrap { flex-wrap: wrap; align-items: center; } .actions.wrap .linkbtn { margin-right: auto; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; } .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; } .tile b { font-size: 21px; font-variant-numeric: tabular-nums; }
+.rp-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .rp-head h3 { margin: 0; flex: 1; } .rp-head .seg { margin: 0; } #tab-reports .card { margin-bottom: 14px; } #tab-reports .num { white-space: nowrap; } table.rp th[title] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+@media (max-width: 760px) { table.rp { min-width: 860px; } #iv-disputes table.grid { min-width: 640px; } }

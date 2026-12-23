@@ -112,10 +112,14 @@ def entry_out(t: dict) -> dict:
     }
 
 
+# What the client is contesting on an invoice (all of it when the bill was rejected)
+DISPUTED = ("COALESCE((SELECT CASE WHEN d.kind='rejected' THEN i.total_cents ELSE (SELECT SUM(x.amount_cents) FROM dispute_items x WHERE x.dispute_id=d.id) END "
+            "FROM disputes d WHERE d.invoice_id=i.id AND d.status!='closed'),0)")
 INVOICE_SQL = ("SELECT i.*, c.uid client_uid, c.name client_name, c.code client_code, m.uid matter_uid, m.name matter_name, "
                "(SELECT COUNT(*) FROM time_entries t WHERE t.invoice_id=i.id) line_count, "
                "(SELECT SUM(tenths) FROM time_entries t WHERE t.invoice_id=i.id) total_tenths, "
-               "(SELECT SUM(amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.reversed_at IS NULL) settled_cents "
+               "(SELECT SUM(amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.reversed_at IS NULL) settled_cents, "
+               f"{DISPUTED} disputed_cents "
                "FROM invoices i JOIN clients c ON c.id=i.client_id LEFT JOIN matters m ON m.id=i.matter_id")
 
 
@@ -177,6 +181,7 @@ def invoice_out(i: dict, lines: bool = False) -> dict:
     st = receivables.state(i)
     out.update(due_date=st["due_date"], payment_status=st["payment_status"], paid_cents=st["settled_cents"], paid=_money(st["settled_cents"]),
                balance_cents=st["balance_cents"], balance=_money(st["balance_cents"]), split_of_id=i["split_of"],
+               disputed_cents=st["disputed_cents"], disputed=_money(st["disputed_cents"]), replaces_id=i["replaces_id"],
                share_percent=i["share_bp"] / 100 if i["share_bp"] is not None else None)
     snap = None
     if i.get("lines_snapshot"):
