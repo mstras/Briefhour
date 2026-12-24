@@ -539,3 +539,7 @@ Pushing a `v*` tag (or publishing a release) runs `.github/workflows/docker.yml`
 - Trust accounting, as its own release with professional review
 - Ready-made connectors for QuickBooks / Clio on top of the API
 - The AI ideas listed above
+
+## License
+
+Copyright © 2026 Michael Strasser. All rights reserved. The source code is published for viewing only: it may not be used, copied, modified, hosted or redistributed without written permission. See [LICENSE](LICENSE).
