@@ -165,7 +165,7 @@ Payments are never edited or deleted. If a check bounces, **Reverse** keeps the 
 
 ## Bills a client rejects or reduces
 
-Press **Dispute** next to an invoice when a client won't pay all of it.
+Open the **…** menu next to an invoice and choose **Dispute** when a client won't pay all of it.
 
 - **They cut part of it:** tick the lines, enter how much came off each and why (rate, vague description, too much time and so on), and add the date you must reply by. Type your answer to each cut and **Prepare appeal** writes the message for you to send from your own email. When the client decides, enter what they agreed to pay after all and press **Settle**: that stays owed, and the rest is written off with the reason.
 - **They sent the whole bill back:** mark it as sent again unchanged, or use **Fix and rebill**. That voids the bill and puts the same work on a new draft, keeping your write-downs and wording. The new invoice shows which one it replaces.

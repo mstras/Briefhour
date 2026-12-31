@@ -8,44 +8,50 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header class="top">
+<div class="app">
+<aside class="side">
   <div class="brand" id="brand" title="Briefhour"><svg class="bh-mark" viewBox="14 2 74 96" aria-hidden="true"><path fill="currentColor" d="M20 6h13v88H20z"/><circle cx="56" cy="62" r="25.5" fill="none" stroke="currentColor" stroke-width="13"/><path fill="#ff6f59" d="M56 62V43A19 19 0 0 1 67.17 46.63Z"/></svg><span class="brand-name">Briefhour</span></div>
-  <nav>
-    <button data-tab="inbox" class="active">Inbox</button>
-    <button data-tab="time">Time</button>
-    <button data-tab="clients">Clients</button>
-    <button data-tab="invoices">Invoices</button>
-    <button data-tab="reports">Reports</button>
-    <button data-tab="settings">Settings</button>
+  <nav aria-label="Main">
+    <button data-tab="inbox" class="active" aria-current="page"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#inbox"/></svg><span>Inbox</span></button>
+    <button data-tab="time"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#clock"/></svg><span>Time</span></button>
+    <button data-tab="clients"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#users"/></svg><span>Clients</span></button>
+    <button data-tab="invoices"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#receipt-text"/></svg><span>Invoices</span></button>
+    <button data-tab="reports"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#chart-column"/></svg><span>Reports</span></button>
+    <button data-tab="settings"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg><span>Settings</span></button>
   </nav>
+  <div class="folder-pane" id="folderPane">
+    <div class="folder-head"><span>Folders</span><button class="icon" id="folderRefresh" title="Reload folder list" aria-label="Reload folder list"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button></div>
+    <ul id="folderTree" class="folder-tree"></ul>
+  </div>
+  <div class="side-foot"><button id="userChip" class="user-chip hidden" title="My account"></button></div>
+</aside>
+<div class="main">
+<header class="top">
+  <h1 id="pageTitle">Inbox</h1>
   <div class="top-right">
-    <button id="timerBtn" class="ghost timer-btn hidden" title="Timers"><span class="tdot"></span><span id="timerText">Timer</span></button>
-    <button id="aiBadge" class="ai-badge off" title="AI data policy">AI off</button>
-    <button id="userChip" class="ghost user-chip hidden" title="My account"></button>
-    <span id="syncStatus" class="muted small"></span><button id="syncBtn" class="ghost">Sync</button>
+    <span id="syncStatus" class="muted small"></span>
+    <button id="aiBadge" class="ghost ai-badge off" title="AI data policy">AI off</button>
+    <button id="timerBtn" class="ghost timer-btn hidden" title="Timers"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#clock"/></svg><span class="tdot"></span><span id="timerText">Timer</span></button>
+    <button id="syncBtn" class="ghost"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg><span>Sync</span></button>
   </div>
 </header>
 
 <!-- INBOX -->
 <section id="tab-inbox" class="tab active">
   <div class="inbox">
-    <aside class="folder-pane" id="folderPane">
-      <div class="folder-head"><span>Folders</span><button class="icon" id="folderRefresh" title="Reload folder list">⟳</button></div>
-      <ul id="folderTree" class="folder-tree"></ul>
-    </aside>
     <aside class="list-pane">
       <div class="filters">
-        <select id="fFolder" class="mobile-only"><option value="">All folders</option></select>
-        <select id="fStatus">
+        <select id="fFolder" class="mobile-only" aria-label="Folder"><option value="">All folders</option></select>
+        <select id="fStatus" aria-label="Status">
           <option value="new">To bill</option><option value="logged">Logged</option>
           <option value="ignored">Not billable</option><option value="all">All</option>
         </select>
-        <select id="fClient"><option value="">All clients</option></select>
-        <input id="fQ" type="search" placeholder="Search">
+        <select id="fClient" aria-label="Client"><option value="">All clients</option></select>
+        <input id="fQ" type="search" placeholder="Search" aria-label="Search email">
       </div>
       <ul id="emailList" class="email-list"></ul>
     </aside>
-    <main class="detail-pane" id="detail"><div class="empty">Select an email to log time.</div></main>
+    <main class="detail-pane" id="detail"><div class="empty"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#mail"/></svg><p>Select an email to log time.</p></div></main>
   </div>
 </section>
 
@@ -58,12 +64,12 @@
   </div>
   <div id="view-expenses" class="hidden">
     <div class="toolbar">
-      <select id="expClient"><option value="">All clients</option></select>
+      <select id="expClient" aria-label="Client"><option value="">All clients</option></select>
       <label><input type="checkbox" id="xUnbilled" checked> Unbilled only</label>
-      <button id="xAdd">+ Add expense</button>
+      <button id="xAdd" class="primary push"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>Add expense</button>
     </div>
     <div id="xSummary" class="summary"></div>
-    <div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Description</th><th class="num">Qty × unit</th><th class="num">Amount</th><th></th></tr></thead><tbody id="xRows"></tbody></table></div>
+    <div class="scroll"><table class="grid rows"><thead><tr><th>Date</th><th>Client / matter</th><th>Description</th><th class="num">Qty × unit</th><th class="num">Amount</th><th></th></tr></thead><tbody id="xRows"></tbody></table></div>
   </div>
   <div id="view-missed" class="hidden">
     <div class="toolbar">
@@ -75,18 +81,19 @@
   </div>
   <div id="view-time">
   <div class="toolbar">
-    <select id="tClient"><option value="">All clients</option></select>
-    <select id="tUser" class="hidden"><option value="">Everyone</option></select>
+    <select id="tClient" aria-label="Client"><option value="">All clients</option></select>
+    <select id="tUser" class="hidden" aria-label="Person"><option value="">Everyone</option></select>
     <label><input type="checkbox" id="tUnbilled" checked> Unbilled only</label>
-    <input type="date" id="tStart"> <span class="muted">to</span> <input type="date" id="tEnd">
-    <button id="tManual">+ Manual entry</button>
-    <button id="tReview" class="ai-btn hidden">✨ Pre-bill review</button>
-    <a id="tCsv" class="button ghost" href="#">Export CSV</a>
-    <button class="ghost" id="tMoreExports">More exports…</button>
+    <input type="date" id="tStart" aria-label="From"> <span class="muted">to</span> <input type="date" id="tEnd" aria-label="To">
   </div>
-  <div id="tSummary" class="summary"></div>
+  <div class="sum-row"><div id="tSummary" class="summary"></div>
+    <span class="push row acts"><button id="tReview" class="ghost ai-btn hidden"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#sparkles"/></svg>Pre-bill review</button>
+    <a id="tCsv" class="button ghost" href="#"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#download"/></svg>Export CSV</a>
+    <button class="ghost" id="tMoreExports">More exports…</button>
+    <button id="tManual" class="primary"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>Manual entry</button></span>
+  </div>
   <div id="tReviewOut" class="card review hidden"></div>
-  <table class="grid"><thead><tr><th>Date</th><th>Client / matter</th><th>Narrative</th><th class="num">Hrs</th><th class="num">Amount</th><th></th></tr></thead>
+  <table class="grid rows"><thead><tr><th>Date</th><th>Client / matter</th><th>Narrative</th><th class="num">Hrs</th><th class="num">Amount</th><th></th></tr></thead>
     <tbody id="tRows"></tbody></table>
   </div>
 </section>
@@ -99,7 +106,7 @@
     <input name="code" placeholder="Code (e.g. ACME)">
     <input name="rate" type="number" step="0.01" placeholder="Rate $/hr">
     <input name="domain" placeholder="Email domain (acme.com)">
-    <button>Add</button>
+    <button class="primary">Add</button>
   </form>
   <div id="clientCards"></div>
 </section>
@@ -110,7 +117,7 @@
   <div id="iv-disputes" class="hidden">
     <div class="toolbar"><select id="dpFilter" aria-label="Show"><option value="open">Open</option><option value="closed">Closed</option><option value="">All</option></select></div>
     <div class="scroll"><table class="grid"><thead><tr><th>Invoice</th><th>What happened</th><th class="num">Cut</th><th class="num">Recovered</th><th>Status</th><th></th></tr></thead><tbody id="dpRows"></tbody></table></div>
-    <p class="muted small">Bills a client sent back or won't pay in full. To add one, press “Dispute” next to the invoice. Disputed amounts are left out of reminders.</p>
+    <p class="muted small">Bills a client sent back or won't pay in full. To add one, open the “…” menu next to the invoice and choose “Dispute”. Disputed amounts are left out of reminders.</p>
   </div>
   <div id="iv-owed" class="hidden">
     <div id="owedSummary" class="summary"></div>
@@ -120,10 +127,10 @@
   <div id="iv-list">
   <form id="invForm" class="card inline-form">
     <strong>Create invoice</strong>
-    <select name="client_id" id="iClient" required></select>
-    <select name="matter_id" id="iMatter"><option value="">All matters</option></select>
-    <input type="date" name="start" required> <input type="date" name="end" required>
-    <button>Create draft</button>
+    <select name="client_id" id="iClient" aria-label="Client" required></select>
+    <select name="matter_id" id="iMatter" aria-label="Matter"><option value="">All matters</option></select>
+    <input type="date" name="start" aria-label="Period from" required> <span class="muted">to</span> <input type="date" name="end" aria-label="Period to" required>
+    <button class="primary">Create draft</button>
     <span class="muted small">Gathers unbilled time, flat fees and expenses. Nothing is final until you issue it.</span>
   </form>
   <div id="draftBox" class="card hidden"></div>
@@ -144,7 +151,10 @@
 </section>
 
 <!-- SETTINGS -->
-<section id="tab-settings" class="tab"><div id="settingsBody" class="settings"></div></section>
+<section id="tab-settings" class="tab"><div class="set-wrap"><div id="settingsBody" class="settings"></div><div id="setNav" class="set-nav" role="navigation" aria-label="Settings sections"></div></div></section>
+
+</div>
+</div>
 
 <!-- folder mapping -->
 <dialog id="folderDlg">
@@ -226,14 +236,14 @@
 
 <!-- timers -->
 <dialog id="timerDlg">
-  <div class="dlg-head"><h3>Timers</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
-  <button id="timerNew">▶ Start a timer</button>
+  <div class="dlg-head"><h3>Timers</h3><button class="icon" data-close-dialog aria-label="Close"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
+  <button id="timerNew"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>Start a timer</button>
   <div id="timerList"></div>
 </dialog>
 
 <!-- payments -->
 <dialog id="payDlg">
-  <div class="dlg-head"><h3 id="payTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div class="dlg-head"><h3 id="payTitle"></h3><button class="icon" data-close-dialog aria-label="Close"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
   <div id="payList"></div>
   <form id="payForm">
     <div class="row">
@@ -253,22 +263,22 @@
 
 <!-- reminder wording -->
 <dialog id="remDlg">
-  <div class="dlg-head"><h3 id="remTitle">Reminder</h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div class="dlg-head"><h3 id="remTitle">Reminder</h3><button class="icon" data-close-dialog aria-label="Close"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
   <label>To <input id="remTo" type="email" placeholder="No billing email on file for this client"></label>
   <label>Subject <input id="remSubj"></label>
   <label>Message <textarea id="remBody" rows="13"></textarea></label>
-  <div class="actions"><button class="ghost" id="remCopy">Copy message</button><button id="remOpen">Open in my email</button></div>
+  <div class="actions"><button class="ghost" id="remCopy"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg>Copy message</button><button id="remOpen">Open in my email</button></div>
 </dialog>
 
 <!-- rejected or reduced bill -->
 <dialog id="dispDlg">
-  <div class="dlg-head"><h3 id="dispTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div class="dlg-head"><h3 id="dispTitle"></h3><button class="icon" data-close-dialog aria-label="Close"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
   <div id="dispBody"></div>
 </dialog>
 
 <!-- how a matter is billed -->
 <dialog id="mbillDlg">
-  <div class="dlg-head"><h3 id="mbillTitle"></h3><button class="icon" data-close-dialog aria-label="Close">✕</button></div>
+  <div class="dlg-head"><h3 id="mbillTitle"></h3><button class="icon" data-close-dialog aria-label="Close"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></div>
   <label class="check"><input type="checkbox" id="mbFlat"> Time on this matter is covered by a flat fee</label>
   <p class="muted small">You can still log hours, but they won't be billed. Leave this off to bill a flat fee and hourly time together.</p>
   <h4>Flat fees</h4>
@@ -282,7 +292,7 @@
   <h4>Who pays</h4>
   <p class="muted small">Split this matter's bills between several clients. Each gets their own numbered invoice for their share, showing the same work. Add each payer as a client first. Make sure every payer may see the narratives.</p>
   <div id="mbSplit"></div>
-  <div class="row"><button class="ghost" id="mbAddPayer">+ Add a payer</button><span id="mbSum" class="small"></span></div>
+  <div class="row"><button class="ghost" id="mbAddPayer"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>Add a payer</button><span id="mbSum" class="small"></span></div>
   <div class="actions"><button id="mbSave">Save</button></div>
 </dialog>
 
@@ -291,7 +301,7 @@
   <form method="dialog" id="rulesForm">
     <h3 id="rulesTitle">Billing rules</h3>
     <p class="muted small">From the client's outside counsel guidelines. Leave a limit blank to skip it. Checked on your server without AI.</p>
-    <details id="glBox"><summary>Fill in from the client's guidelines ✨</summary>
+    <details id="glBox"><summary><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#sparkles"/></svg>Fill in from the client's guidelines</summary>
       <p class="muted small">Your AI model reads the billing passages and suggests rules. The document isn't stored. Check every rule before saving.</p>
       <div class="row"><input type="file" id="glFile" accept=".pdf,.docx,.txt,.md,application/pdf,text/plain" aria-label="Guidelines file"></div>
       <textarea id="glText" rows="3" placeholder="…or paste the billing section here"></textarea>
@@ -323,8 +333,8 @@
 <div id="login" class="overlay hidden">
   <form id="loginForm" class="card">
     <div id="loginBrand" class="login-brand"><h3><svg class="bh-mark" viewBox="14 2 74 96" aria-hidden="true"><path fill="currentColor" d="M20 6h13v88H20z"/><circle cx="56" cy="62" r="25.5" fill="none" stroke="currentColor" stroke-width="13"/><path fill="#ff6f59" d="M56 62V43A19 19 0 0 1 67.17 46.63Z"/></svg>Briefhour</h3></div>
-    <input type="email" name="email" placeholder="Email" autocomplete="username" required>
-    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
+    <input type="email" name="email" placeholder="Email" aria-label="Email" autocomplete="username" required>
+    <input type="password" name="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required>
     <button>Sign in</button>
     <div class="err" data-err></div>
   </form>
@@ -344,7 +354,7 @@
     <button>Save password</button>
     <div class="err" data-err></div>
   </form>
-  <div id="enrollBox" class="card hidden" style="width:360px">
+  <div id="enrollBox" class="card hidden">
     <h3>Set up two-factor authentication</h3>
     <p class="small muted">Your firm requires it. Scan the code with an authenticator app (Microsoft Authenticator, Google Authenticator, 1Password…), then enter the 6-digit code.</p>
     <div class="mfa-setup"></div>
@@ -352,7 +362,8 @@
   </div>
 </div>
 
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="/static/app.js"></script>
+<script src="/static/motion.js"></script>
 </body>
 </html>

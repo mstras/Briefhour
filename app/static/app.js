@@ -4,6 +4,11 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (c) => "$" + ((c || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const hrs = (t) => ((t || 0) / 10).toFixed(1);
+// one icon set (Lucide), served from our own sprite
+const ic = (n) => `<svg class="ic" aria-hidden="true"><use href="/static/icons.svg#${n}"/></svg>`;
+let menuN = 0;   // less-used row actions sit behind a "more" button; the items keep their own data attributes and handlers
+const menu = (label, items) => items.trim() ? `<button type="button" class="icon" popovertarget="mn${++menuN}" aria-label="${esc(label)}" title="More">${ic("ellipsis")}</button><span class="menu" id="mn${menuN}" popover>${items}</span>` : "";
+const figs = (list) => list.map(([v, l]) => `<span class="fig"><b>${v}</b>${l ? " " + l : ""}</span>`).join(" ");
 const today = () => new Date().toLocaleDateString("en-CA");
 const localDate = (iso) => (iso ? new Date(iso).toLocaleDateString("en-CA") : today());
 const firstOfMonth = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString("en-CA"); };
@@ -13,7 +18,7 @@ let emails = [];
 let folderList = [];
 let selFolder = "";
 let AI = { enabled: false };
-const issueTags = (list) => (list || []).map((i) => `<div class="issue-line">⚠ ${esc(i.message)}</div>`).join("");
+const issueTags = (list) => (list || []).map((i) => `<div class="issue-line">${ic("triangle-alert")}${esc(i.message)}</div>`).join("");
 const savedMsg = (msg, r) => r?.issues?.length ? toast(`${msg}. Client rules: ${r.issues.map((i) => i.message).join("; ")}`, 7000) : toast(msg);
 let ME = null;
 const can = (p) => !!ME && ME.perms.includes(p);
@@ -43,7 +48,8 @@ async function api(path, opts = {}) {
 // ---------- tabs ----------
 $$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 function showTab(name) {
-  $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  $$("nav button").forEach((b) => { const on = b.dataset.tab === name; b.classList.toggle("active", on); if (on) { b.setAttribute("aria-current", "page"); $("#pageTitle").textContent = b.textContent.trim(); } else b.removeAttribute("aria-current"); });
+  document.body.dataset.tab = name;
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
   Promise.resolve(({ inbox: () => { loadFolders(); return loadEmails(); }, time: loadTimeTab, clients: renderClients, invoices: loadInvoices, reports: loadReports, settings: loadSettings })[name]?.()).catch(() => {});
 }
@@ -68,7 +74,7 @@ function clientOptions(value) {
 }
 
 // ---------- folders ----------
-const FICON = { inbox: "📥", sent: "➤", drafts: "✎", junk: "⚠", trash: "🗑", archive: "🗄", system: "·", other: "📁" };
+const FICON = { inbox: "inbox", sent: "send", drafts: "file-pen", junk: "octagon-alert", trash: "trash-2", archive: "archive", system: "folder", other: "folder" };
 const FORDER = { inbox: 0, sent: 1, other: 2, archive: 3, drafts: 4, junk: 5, trash: 6, system: 7 };
 
 async function loadFolders(bg = false) {
@@ -95,14 +101,14 @@ async function loadFolders(bg = false) {
       const tag = f.client_name && !redundant ? `<div class="ftag">${esc(f.client_name)}${f.matter_name ? " · " + esc(f.matter_name) : ""}${f.map_source === "manual" ? " (manual)" : ""}</div>` : "";
       const childNew = n.children.size ? sumNew(n) - (f.new || 0) : 0;
       return `<li><div class="frow ${selFolder === n.path ? "sel" : ""} ${f.id !== undefined && f.syncing === false ? "nosync" : ""}" data-path="${esc(n.path)}" title="${esc(n.path)}${f.syncing === false ? " (not synced)" : ""}">
-        <span class="ficon">${f.client_id ? '<span class="cdot"></span>' : FICON[f.special] || "📁"}</span>
+        <span class="ficon">${f.client_id ? '<span class="cdot"></span>' : ic(FICON[f.special] || "folder")}</span>
         <span class="fname">${esc(n.name)}</span>
         ${count ? `<span class="count">${count}</span>` : childNew ? `<span class="count muted">${childNew}</span>` : ""}
-        ${f.id ? `<button class="gear" data-fid="${f.id}" title="Map to client / sync">⚙</button>` : ""}
+        ${f.id ? `<button class="gear" data-fid="${f.id}" title="Map to client / sync" aria-label="Map ${esc(n.name)} to a client">${ic("sliders-horizontal")}</button>` : ""}
       </div>${tag}${kids}</li>`;
     }).join("");
   const totalNew = folderList.reduce((a, f) => a + (f.new || 0), 0);
-  $("#folderTree").innerHTML = `<li><div class="frow ${selFolder === "" ? "sel" : ""}" data-path=""><span class="ficon">✉</span><span class="fname">All mail</span>${totalNew ? `<span class="count">${totalNew}</span>` : ""}</div></li>` + render(root, 0);
+  $("#folderTree").innerHTML = `<li><div class="frow ${selFolder === "" ? "sel" : ""}" data-path=""><span class="ficon">${ic("mail")}</span><span class="fname">All mail</span>${totalNew ? `<span class="count">${totalNew}</span>` : ""}</div></li>` + render(root, 0);
   const fs = $("#fFolder"), v = fs.value;
   fs.innerHTML = `<option value="">All folders</option>` + folderList.filter((f) => f.total || f.syncing)
     .map((f) => `<option value="${esc(f.path)}">${esc(f.path)}${f.new ? ` (${f.new})` : ""}</option>`).join("");
@@ -160,7 +166,7 @@ async function loadEmails(bg = false) {
         <span class="muted small">${new Date(e.sent_at).toLocaleDateString()}</span></div>
       <div class="subj">${esc(e.subject || "(no subject)")}</div>
       <div class="snip">${e.direction === "out" ? '<span class="tag out">sent</span> ' : ""}${e.client_name ? `<span class="tag">${esc(e.client_name)}</span>` : '<span class="tag none">unassigned</span>'} ${esc(e.snippet)}</div>
-    </li>`).join("") : `<li class="muted">Nothing here.</li>`;
+    </li>`).join("") : `<li class="none"><div class="empty">${ic("inbox")}<p>Nothing here.</p></div></li>`;
 }
 $("#emailList").addEventListener("click", (ev) => { const li = ev.target.closest("li[data-id]"); if (li) openEmail(+li.dataset.id); });
 
@@ -178,44 +184,48 @@ function renderDetail() {
   const chips = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20].map((t) =>
     `<button type="button" class="chip ${t === e.suggested_tenths ? "sug" : ""} ${t === selTenths ? "on" : ""}" data-t="${t}">${hrs(t)}</button>`).join("");
   $("#detail").innerHTML = `
-    <button class="ghost back" id="back">← Inbox</button>
+    <button class="ghost back" id="back">${ic("arrow-left")}Inbox</button>
     <h2>${esc(e.subject || "(no subject)")}</h2>
-    <div class="hdrs">${e.folder ? `📁 ${esc(e.folder)} · ` : ""}${e.direction === "out" ? "Sent" : "From"}: ${esc(e.from_name)} &lt;${esc(e.from_addr)}&gt; · To: ${esc(e.to_addrs)}${e.cc_addrs ? " · Cc: " + esc(e.cc_addrs) : ""} · ${new Date(e.sent_at).toLocaleString()}</div>
+    <div class="hdrs">${e.folder ? `${ic("folder")}${esc(e.folder)} · ` : ""}${e.direction === "out" ? "Sent" : "From"}: ${esc(e.from_name)} &lt;${esc(e.from_addr)}&gt; · To: ${esc(e.to_addrs)}${e.cc_addrs ? " · Cc: " + esc(e.cc_addrs) : ""} · ${new Date(e.sent_at).toLocaleString()}</div>
     <div class="assign">
-      <select id="dClient">${clientOptions(e.client_id)}</select>
-      <select id="dMatter"></select>
-      <select id="dRemember" class="${can("clients.manage") ? "" : "hidden"}"><option value="">Don't remember</option>${remember.map((r) => `<option value="${esc(r)}">Always: ${esc(r)}</option>`).join("")}</select>
+      <select id="dClient" aria-label="Client">${clientOptions(e.client_id)}</select>
+      <select id="dMatter" aria-label="Matter"></select>
+      <select id="dRemember" aria-label="Remember this sender" class="${can("clients.manage") ? "" : "hidden"}"><option value="">Don't remember</option>${remember.map((r) => `<option value="${esc(r)}">Always: ${esc(r)}</option>`).join("")}</select>
       <button class="ghost" id="dAssign">Assign</button>
     </div>
     <div class="body">${esc(e.body_text || e.snippet)}</div>
     ${e.thread.length ? `<div class="prior muted">Thread: ${e.thread.length} other message(s) · ${e.thread.filter((t) => t.status === "logged").length} already logged</div>` : ""}
-    <div class="card logbox" style="margin-top:12px">
-      <h3>Log time <span class="muted small">(suggested ${hrs(e.suggested_tenths)} from length)</span>
-        ${AI.enabled ? `<button type="button" class="ai-btn" id="aiSuggest" style="float:right">✨ Suggest</button>` : ""}</h3>
+    <div class="card logbox">
+      <div class="log-head"><h3>Log time</h3><span class="muted small">suggested ${hrs(e.suggested_tenths)} from length</span>
+        ${AI.enabled ? `<button type="button" class="ghost ai-btn push" id="aiSuggest">${ic("sparkles")}Suggest</button>` : ""}</div>
       <div id="aiOut"></div>
-      <div class="chips" id="chips">${chips}<input id="customH" type="number" step="0.1" min="0.1" placeholder="other" style="width:80px"></div>
-      <div class="row" style="margin-bottom:8px">
-        <button type="button" class="mic" id="mic">● Dictate</button>
-        <button type="button" class="ghost" id="polish">Polish text</button>
-        <input type="date" id="dDate" value="${localDate(e.sent_at)}">
+      <div class="pick">
+        <div class="dial" id="dial" aria-hidden="true"><svg viewBox="0 0 56 56"><circle class="face" cx="28" cy="28" r="26"/><g class="ticks">${Array.from({ length: 10 }, (_, i) => `<path d="M28 3.5v4" transform="rotate(${i * 36} 28 28)"/>`).join("")}</g><circle class="whole" cx="28" cy="28" r="9" pathLength="100"/><circle class="slice" cx="28" cy="28" r="9" pathLength="100"/></svg></div>
+        <div class="picked" aria-live="polite"><b id="pickH"></b><span id="pickM"></span></div>
+        <div class="chips" id="chips" role="group" aria-label="Hours">${chips}<input id="customH" type="number" step="0.1" min="0.1" placeholder="other" aria-label="Other hours"></div>
       </div>
+      <textarea id="narr" rows="3" aria-label="Narrative" placeholder="Narrative, e.g. Review correspondence from opposing counsel re: discovery deadline."></textarea>
       <div class="raw" id="raw"></div>
       <div id="ruleOut"></div>
-      <textarea id="narr" rows="3" placeholder="Narrative, e.g. Review correspondence from opposing counsel re: discovery deadline."></textarea>
-      <details class="small" style="margin-top:6px"><summary class="muted">UTBMS codes</summary>
-        <div class="row" style="margin-top:6px"><input id="dTask" placeholder="Task (L120)"><input id="dAct" placeholder="Activity (A106)"></div></details>
+      <div class="row tools">
+        <button type="button" class="mic" id="mic">${ic("mic")}Dictate</button>
+        <button type="button" class="ghost" id="polish">${ic("pen-line")}Polish text</button>
+        <input type="date" id="dDate" aria-label="Date of work" value="${localDate(e.sent_at)}">
+      </div>
+      <details class="small codes-box"><summary>UTBMS codes</summary>
+        <div class="row"><input id="dTask" aria-label="Task code" placeholder="Task (L120)"><input id="dAct" aria-label="Activity code" placeholder="Activity (A106)"></div></details>
       <div class="actions">
-        <button class="ghost" id="skip">Not billable</button>
-        <button id="save">Save entry  <span class="small">⌘↵</span></button>
+        <button class="ghost" id="skip">${ic("ban")}Not billable</button>
+        <button id="save" class="primary">Save entry <kbd>⌘↵</kbd></button>
       </div>
       ${e.entries.length ? `<div class="prior">Logged: ${e.entries.map((x) => `${hrs(x.tenths)}h — ${esc(x.narrative)}`).join("<br>")}</div>` : ""}
     </div>`;
-  fillMatters($("#dMatter"), e.client_id, false, e.matter_id || "");
+  fillMatters($("#dMatter"), e.client_id, false, e.matter_id || ""); showTenths();
   $("#dClient").onchange = () => { fillMatters($("#dMatter"), $("#dClient").value); ruleCheck(); };
   for (const id of ["#narr", "#dTask", "#dAct", "#dDate", "#dMatter"]) $(id).addEventListener("input", ruleCheck);
   $("#back").onclick = () => $(".inbox").classList.remove("show-detail");
-  $("#chips").onclick = (ev) => { const b = ev.target.closest(".chip"); if (!b) return; selTenths = +b.dataset.t; $("#customH").value = ""; $$(".chip").forEach((c) => c.classList.toggle("on", c === b)); ruleCheck(); };
-  $("#customH").oninput = (ev) => { selTenths = Math.round(parseFloat(ev.target.value) * 10) || null; $$(".chip").forEach((c) => c.classList.remove("on")); ruleCheck(); };
+  $("#chips").onclick = (ev) => { const b = ev.target.closest(".chip"); if (!b) return; selTenths = +b.dataset.t; $("#customH").value = ""; $$(".chip").forEach((c) => c.classList.toggle("on", c === b)); showTenths(); ruleCheck(); };
+  $("#customH").oninput = (ev) => { selTenths = Math.round(parseFloat(ev.target.value) * 10) || null; $$(".chip").forEach((c) => c.classList.remove("on")); showTenths(); ruleCheck(); };
   $("#dAssign").onclick = assignEmail;
   $("#skip").onclick = async () => { await api(`/api/emails/${e.id}`, { method: "PATCH", body: { status: "ignored" } }); advance(); };
   $("#save").onclick = saveEntry;
@@ -250,11 +260,19 @@ function setTenths(t) {
   const chip = $(`.chip[data-t="${t}"]`);
   $$(".chip").forEach((c) => c.classList.toggle("on", c === chip));
   $("#customH").value = chip ? "" : hrs(t);
-  ruleCheck();
+  showTenths(); ruleCheck();
+}
+// the clock face: each tenth of an hour is a six-minute slice
+function showTenths() {
+  const t = selTenths || 0, m = t * 6, d = $("#dial"); if (!d) return;
+  $(".whole", d).style.strokeDasharray = `${t > 10 ? 100 : 0} 100`;
+  $(".slice", d).style.strokeDasharray = `${t ? (t % 10 || 10) * 10 : 0} 100`;
+  $("#pickH").textContent = t ? hrs(t) : "–";
+  $("#pickM").textContent = !t ? "pick a time" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`;
 }
 
 async function aiSuggest() {
-  const b = $("#aiSuggest"); b.disabled = true; b.textContent = "✨ Thinking…";
+  const b = $("#aiSuggest"); b.disabled = true; b.innerHTML = ic("sparkles") + "Thinking…";
   try {
     const r = await api(`/api/ai/suggest/${current.id}`, { method: "POST" });
     if (r.client_id && !$("#dClient").value) { $("#dClient").value = r.client_id; fillMatters($("#dMatter"), r.client_id); }
@@ -266,7 +284,7 @@ async function aiSuggest() {
     if (r.task_code || r.activity_code) $("details", $("#detail")).open = true;
     $("#aiOut").innerHTML = `<div class="ai-note">${r.billable ? "" : "<b>Looks non-billable.</b> "}${esc(r.summary)}${r.reason ? `<br><span class="small">${esc(r.reason)}</span>` : ""}<br><span class="small">AI draft — review before saving.</span></div>`;
   } catch (err) { toast(err.message, 5000); }
-  finally { b.disabled = false; b.textContent = "✨ Suggest"; }
+  finally { b.disabled = false; b.innerHTML = ic("sparkles") + "Suggest"; }
 }
 
 async function assignEmail() {
@@ -297,11 +315,16 @@ async function saveEntry() {
 
 async function advance() {
   loadFolders();
+  // the row folds away so it's clear which email is done and what comes next
+  const li = $(`#emailList li[data-id="${current.id}"]`);
+  if (li && $("#fStatus").value === "new" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    li.style.height = li.offsetHeight + "px"; void li.offsetHeight; li.classList.add("leaving"); await new Promise((ok) => setTimeout(ok, 220));
+  }
   const idx = emails.findIndex((x) => x.id === current.id);
   await loadEmails();
   const next = emails[Math.min(idx, emails.length - 1)];
   if (next && $("#fStatus").value === "new") openEmail(next.id);
-  else { current = null; $("#detail").innerHTML = `<div class="empty">All caught up.</div>`; $(".inbox").classList.remove("show-detail"); }
+  else { current = null; $("#detail").innerHTML = `<div class="empty">${ic("circle-check")}<p>All caught up.</p></div>`; $(".inbox").classList.remove("show-detail"); }
 }
 
 // ---------- dictation ----------
@@ -329,9 +352,9 @@ async function toggleRecording() {
       const n = $("#narr"); n.value = n.value.trim() ? n.value.trim() + " " + r.narrative : r.narrative; n.focus();
       if (r.tenths) setTenths(r.tenths);
     } catch (err) { toast(err.message, 4000); }
-    finally { btn.disabled = false; btn.textContent = "● Dictate"; }
+    finally { btn.disabled = false; btn.innerHTML = ic("mic") + "Dictate"; }
   };
-  rec.start(); btn.classList.add("rec"); btn.textContent = "■ Stop";
+  rec.start(); btn.classList.add("rec"); btn.innerHTML = ic("square") + "Stop";
 }
 
 // ---------- time tab ----------
@@ -350,13 +373,13 @@ async function loadEntries() {
   entries = await api("/api/entries?" + entryParams());
   $("#tCsv").href = "/api/entries.csv?" + entryParams();
   const tt = entries.reduce((a, e) => a + e.tenths, 0), tc = entries.reduce((a, e) => a + (e.flat_fee ? 0 : e.amount_cents), 0);
-  $("#tSummary").textContent = `${entries.length} entries · ${hrs(tt)} hours · ${money(tc)}`;
+  $("#tSummary").innerHTML = figs([[entries.length, entries.length === 1 ? "entry" : "entries"], [hrs(tt), "hours"], [money(tc), ""]]);
   $("#tRows").innerHTML = entries.map((e) => `<tr>
     <td>${esc(e.work_date)}</td>
-    <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(e.user_name || "—")}</div>` : ""}</td>
-    <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag ${e.invoice_status === "draft" ? "draft" : ""}">${e.invoice_status === "draft" ? "on a draft bill" : "#" + esc(e.invoice_number)}</span>` : ""}${issueTags(e.issues)}${e.email_subject ? `<div class="muted small">✉ ${esc(e.email_subject)}</div>` : ""}</td>
+    <td>${esc(e.client_name)}${e.matter_name ? `<div class="muted small">${esc(e.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small with-ic">${ic("user")}${esc(e.user_name || "—")}</div>` : ""}</td>
+    <td>${esc(e.narrative)}${e.invoice_number ? ` <span class="tag ${e.invoice_status === "draft" ? "draft" : ""}">${e.invoice_status === "draft" ? "on a draft bill" : "#" + esc(e.invoice_number)}</span>` : ""}${issueTags(e.issues)}${e.email_subject ? `<div class="muted small with-ic">${ic("mail")}${esc(e.email_subject)}</div>` : ""}</td>
     <td class="num">${hrs(e.tenths)}</td><td class="num">${e.flat_fee ? `<span class="tag" title="Worth ${money(e.amount_cents)} at the hourly rate">flat fee</span>` : money(e.amount_cents)}</td>
-    <td class="num">${e.invoice_id || !(e.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button> <button class="linkbtn" data-del="${e.id}">✕</button>`}</td></tr>`).join("");
+    <td class="num acts">${e.invoice_id || !(e.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-edit="${e.id}">Edit</button><button class="icon" data-del="${e.id}" aria-label="Delete entry" title="Delete">${ic("trash-2")}</button>`}</td></tr>`).join("") || `<tr class="none"><td colspan="6"><div class="empty">${ic("clock")}<p>No time entries here.</p></div></td></tr>`;
 }
 $("#tRows").addEventListener("click", async (ev) => {
   const ed = ev.target.dataset.edit, del = ev.target.dataset.del;
@@ -366,22 +389,22 @@ $("#tRows").addEventListener("click", async (ev) => {
 $("#tManual").onclick = () => editEntry(null);
 let review = null;
 $("#tReview").onclick = async () => {
-  const b = $("#tReview"); b.disabled = true; b.textContent = "✨ Reviewing…";
+  const b = $("#tReview"); b.disabled = true; b.innerHTML = ic("sparkles") + "Reviewing…";
   try {
     review = await api("/api/ai/review", { method: "POST", body: { client_id: +$("#tClient").value || null, start: $("#tStart").value || null, end: $("#tEnd").value || null } });
     renderReview();
   } catch (err) { toast(err.message, 5000); }
-  finally { b.disabled = false; b.textContent = "✨ Pre-bill review"; }
+  finally { b.disabled = false; b.innerHTML = ic("sparkles") + "Pre-bill review"; }
 };
 function renderReview() {
   const out = $("#tReviewOut"); out.classList.remove("hidden");
   const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
-  out.innerHTML = `<h3>✨ Pre-bill review <button class="icon" style="float:right" data-hide-review>✕</button></h3>
+  out.innerHTML = `<div class="dlg-head"><h3>${ic("sparkles")}Pre-bill review</h3><button class="icon" data-hide-review aria-label="Close">${ic("x")}</button></div>
     <div class="small">${esc(review.summary)} <span class="muted">AI draft — you decide what changes.</span></div>
     ${review.items.length ? review.items.map((i) => { const e = byId[i.id]; return `<div class="ri">
       <span class="issue">${esc((i.issue || "").replace("_", " "))}</span>${e ? `${esc(e.work_date)} · ${hrs(e.tenths)}h · <i>${esc(e.narrative)}</i>` : "#" + i.id}
       <div>${esc(i.note)}</div>
-      ${i.suggested_narrative && e && !e.invoice_id ? `<div class="row" style="margin-top:4px"><span class="small">→ ${esc(i.suggested_narrative)}</span> <button class="ghost" data-apply="${i.id}">Use this</button></div>` : ""}
+      ${i.suggested_narrative && e && !e.invoice_id ? `<div class="row sug-line"><span class="small">→ ${esc(i.suggested_narrative)}</span> <button class="ghost" data-apply="${i.id}">Use this</button></div>` : ""}
     </div>`; }).join("") : `<div class="ri ok-text">No issues found.</div>`}`;
 }
 $("#tReviewOut").addEventListener("click", async (ev) => {
@@ -427,30 +450,35 @@ $("#clientForm").onsubmit = async (ev) => {
 function renderClients() {
   $("#clientCards").innerHTML = clients.map((c) => `
     <div class="card client-card" data-id="${c.id}">
-      <h3>${esc(c.name)} ${c.code ? `<span class="muted small">${esc(c.code)}</span>` : ""}
-        ${c.legal_hold ? `<span class="tag none" title="${esc(c.legal_hold_reason || "")}">⚖ Legal hold</span>` : ""}
-        <span style="float:right" class="row">
-          ${can("legal_hold") ? `<button class="ghost small" data-hold="client" data-on="${c.legal_hold ? 0 : 1}" data-id="${c.id}">${c.legal_hold ? "Release hold" : "Legal hold"}</button>` : ""}
-          ${can("export") ? `<a class="button ghost small" href="/api/export?format=zip&client_id=${c.id}">Client data export</a>` : ""}
-          ${can("admin") ? `<button class="linkbtn" data-erase="${c.id}">Erase…</button>` : ""}
-        </span></h3>
-      <div class="muted small">Rate ${c.rate_cents ? money(c.rate_cents) + "/hr" : "default"} · Unbilled ${hrs(c.unbilled_tenths)}h / ${money(c.unbilled_cents)}${c.unbilled_fee_cents ? ` + ${money(c.unbilled_fee_cents)} flat fees` : ""}${c.unbilled_expense_cents ? ` + ${money(c.unbilled_expense_cents)} expenses` : ""}${c.owed_cents ? ` · Owes ${money(c.owed_cents)}${c.overdue_cents ? ` <span class="warn-text">(${money(c.overdue_cents)} overdue)</span>` : ""}` : ""}
-        · ${ruleSummary(c)} ${can("clients.manage") ? `<button class="linkbtn plain" data-rules="${c.id}">${c.billing_rules ? "edit rules" : "set billing rules"}</button>` : ""}</div>
+      <div class="cl-head"><h3>${esc(c.name)}</h3>${c.code ? `<span class="muted small">${esc(c.code)}</span>` : ""}
+        ${c.legal_hold ? `<span class="tag none" title="${esc(c.legal_hold_reason || "")}">${ic("scale")}Legal hold</span>` : ""}
+        <span class="push">${menu(`More for ${c.name}`, `
+          ${can("legal_hold") ? `<button data-hold="client" data-on="${c.legal_hold ? 0 : 1}" data-id="${c.id}">${ic("scale")}${c.legal_hold ? "Release hold" : "Legal hold"}</button>` : ""}
+          ${can("export") ? `<a class="button" href="/api/export?format=zip&client_id=${c.id}">${ic("download")}Client data export</a>` : ""}
+          ${can("admin") ? `<button class="danger" data-erase="${c.id}">${ic("trash-2")}Erase…</button>` : ""}`)}</span></div>
+      <dl class="facts">
+        <div><dt>Unbilled</dt><dd>${money(c.unbilled_cents)} <small>${hrs(c.unbilled_tenths)}h</small></dd></div>
+        ${c.unbilled_fee_cents ? `<div><dt>Unbilled flat fees</dt><dd>${money(c.unbilled_fee_cents)}</dd></div>` : ""}
+        ${c.unbilled_expense_cents ? `<div><dt>Unbilled expenses</dt><dd>${money(c.unbilled_expense_cents)}</dd></div>` : ""}
+        ${c.owed_cents ? `<div><dt>Owes</dt><dd>${money(c.owed_cents)}${c.overdue_cents ? ` <small class="bad-text">${money(c.overdue_cents)} overdue</small>` : ""}</dd></div>` : ""}
+        <div><dt>Rate</dt><dd>${c.rate_cents ? money(c.rate_cents) + "<small>/hr</small>" : "<small>default</small>"}</dd></div>
+        <div><dt>Billing rules</dt><dd><small>${ruleSummary(c)}</small> ${can("clients.manage") ? `<button class="linkbtn plain" data-rules="${c.id}">${c.billing_rules ? "edit rules" : "set billing rules"}</button>` : ""}</dd></div>
+      </dl>
       <div class="cols">
-        <div><strong class="small">Matters</strong>
-          <ul>${c.matters.map((m) => `<li>${esc(m.name)}${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
+        <div><h4>Matters</h4>
+          <ul class="lines">${c.matters.map((m) => `<li><span class="grow"><b>${esc(m.name)}</b>${m.number ? ` <span class="muted">(${esc(m.number)})</span>` : ""}${m.rate_cents ? ` · ${money(m.rate_cents)}/hr` : ""}
             ${m.flat_fee ? ' <span class="tag">flat fee</span>' : ""}${m.split.length ? ` <span class="tag">split ${m.split.length} ways</span>` : ""}
+            ${m.legal_hold ? ` <span class="tag none" title="${esc(m.legal_hold_reason || "")}">${ic("scale")}hold</span>` : ""}</span>
             ${can("clients.manage") && can("invoices") ? `<button class="linkbtn plain" data-mbill="${m.id}">billing</button>` : ""}
-            ${m.legal_hold ? ` <span class="tag none" title="${esc(m.legal_hold_reason || "")}">⚖ hold</span>` : ""}
-            ${!can("legal_hold") ? "" : `<button class="linkbtn" style="color:var(--muted)" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button>`}</li>`).join("") || '<li class="muted">none</li>'}</ul>
-          <form class="inline-form addMatter ${can("clients.manage") ? "" : "hidden"}"><input name="name" placeholder="Matter name" required><input name="number" placeholder="No." style="width:80px"><input name="rate" type="number" step="0.01" placeholder="Rate" style="width:80px"><button class="ghost">Add</button></form>
+            ${!can("legal_hold") ? "" : `<button class="linkbtn quiet" data-hold="matter" data-on="${m.legal_hold ? 0 : 1}" data-id="${m.id}">${m.legal_hold ? "release hold" : "hold"}</button>`}</li>`).join("") || '<li class="muted">none</li>'}</ul>
+          <details class="adder ${can("clients.manage") ? "" : "hidden"}"><summary>${ic("plus")}Add a matter</summary><form class="inline-form addMatter"><input name="name" placeholder="Matter name" aria-label="Matter name" required><input name="number" class="w80" placeholder="No." aria-label="Matter number"><input name="rate" class="w80" type="number" step="0.01" placeholder="Rate" aria-label="Rate"><button>Add</button></form></details>
         </div>
-        <div><strong class="small">Email rules</strong>
-          <ul>${c.rules.map((r) => `<li>${esc(r.pattern)} ${can("clients.manage") ? `<button class="linkbtn" data-rule="${r.id}">✕</button>` : ""}</li>`).join("") || '<li class="muted">none</li>'}</ul>
-          <form class="inline-form addRule ${can("clients.manage") ? "" : "hidden"}"><input name="pattern" placeholder="jane@acme.com or acme.com" required><button class="ghost">Add</button></form>
+        <div><h4>Email rules</h4>
+          <ul class="lines">${c.rules.map((r) => `<li><span class="grow">${esc(r.pattern)}</span>${can("clients.manage") ? `<button class="icon" data-rule="${r.id}" aria-label="Remove rule ${esc(r.pattern)}" title="Remove">${ic("x")}</button>` : ""}</li>`).join("") || '<li class="muted">none</li>'}</ul>
+          <details class="adder ${can("clients.manage") ? "" : "hidden"}"><summary>${ic("plus")}Add an email rule</summary><form class="inline-form addRule"><input name="pattern" placeholder="jane@acme.com or acme.com" aria-label="Email address or domain" required><button>Add</button></form></details>
         </div>
       </div>
-    </div>`).join("") || `<div class="muted">Add your first client above.</div>`;
+    </div>`).join("") || `<div class="empty">${ic("users")}<p>Add your first client above.</p></div>`;
 }
 $("#clientCards").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -512,7 +540,7 @@ $("#glGo").onclick = async () => {
     if (!r.found.length) { $("#glOut").innerHTML = `<p class="muted small">No billing rules were found.</p>`; return; }
     fillRules($("#rulesForm"), { ...r.rules, mode: $("#rulesForm").mode.value });
     $("#glOut").innerHTML = `<p class="small"><strong>Filled in below, not saved yet.</strong> Compare each with the guidelines:</p><ul class="gl">${r.found.map((x) => `<li><b>${esc(RULE_NAMES[x.rule] || x.rule)}</b>${x.value === true ? "" : ": " + esc(x.value)}
-      <div class="muted small">“${esc(x.quote)}”</div>${x.found_in_text ? "" : '<div class="issue-line">⚠ This wording wasn\'t found in the document. Check it carefully.</div>'}</li>`).join("")}</ul>`;
+      <div class="muted small">“${esc(x.quote)}”</div>${x.found_in_text ? "" : '<div class="issue-line">' + ic("triangle-alert") + 'This wording wasn\'t found in the document. Check it carefully.</div>'}</li>`).join("")}</ul>`;
   } catch (err) { toast(err.message, 7000); } finally { b.disabled = false; b.textContent = "Read guidelines"; }
 };
 function openRules(cid) {
@@ -546,7 +574,7 @@ async function openMatterBilling(mid) {
 async function loadFees() {
   const fees = await api("/api/fees?matter_id=" + MB.mid);
   $("#mbFees").innerHTML = fees.length ? `<table class="grid">${fees.map((x) => `<tr><td>${esc(x.fee_date)}</td><td>${esc(x.description)}${x.invoice_number ? ` <span class="tag ${x.billed ? "" : "draft"}">${x.billed ? "#" + esc(x.invoice_number) : "on a draft bill"}</span>` : ""}</td>
-    <td class="num">${money(x.amount_cents)}</td><td class="num">${x.invoice_id ? "" : `<button class="linkbtn" data-fdel="${x.id}" aria-label="Delete">✕</button>`}</td></tr>`).join("")}</table>` : `<p class="muted small">None yet. For instalments, add one line for each with the date to bill it.</p>`;
+    <td class="num">${money(x.amount_cents)}</td><td class="num">${x.invoice_id ? "" : `<button class="linkbtn" data-fdel="${x.id}" aria-label="Delete">${ic("x")}</button>`}</td></tr>`).join("")}</table>` : `<p class="muted small">None yet. For instalments, add one line for each with the date to bill it.</p>`;
 }
 $("#mbFees").onclick = async (ev) => {
   const id = ev.target.dataset.fdel; if (!id || !confirm("Delete this flat fee?")) return;
@@ -562,7 +590,7 @@ $("#feeForm").onsubmit = async (ev) => {
 function renderSplit() {
   const opts = (v) => clients.filter((c) => c.active || c.id === v).map((c) => `<option value="${c.id}" ${c.id === v ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   $("#mbSplit").innerHTML = MB.split.map((p, i) => `<div class="row" data-i="${i}">${p.client_id === MB.client.id ? `<span class="payer">${esc(MB.client.name)}</span>` : `<select data-f="client" aria-label="Payer">${opts(p.client_id)}</select>`}
-    <label class="small"><input type="number" data-f="pct" min="0.01" max="99.99" step="0.01" value="${p.percent}" aria-label="Percent"> %</label>${p.client_id === MB.client.id ? "" : '<button class="linkbtn" data-rm aria-label="Remove payer">✕</button>'}</div>`).join("") || `<p class="small">${esc(MB.client.name)} pays all of it.</p>`;
+    <label class="small"><input type="number" data-f="pct" min="0.01" max="99.99" step="0.01" value="${p.percent}" aria-label="Percent"> %</label>${p.client_id === MB.client.id ? "" : `<button class="icon" data-rm aria-label="Remove payer">${ic("x")}</button>`}</div>`).join("") || `<p class="small">${esc(MB.client.name)} pays all of it.</p>`;
   const sum = MB.split.reduce((a, p) => a + Math.round((+p.percent || 0) * 100), 0) / 100;
   $("#mbSum").innerHTML = MB.split.length ? `Total <b class="${sum === 100 ? "" : "warn-text"}">${sum}%</b>` : "";
 }
@@ -592,7 +620,7 @@ $("#invForm").onsubmit = async (ev) => {
   } catch (err) { toast(err.message, 4000); }
 };
 let INVS = [], invView = "list";
-const payTag = (i) => ({ paid: '<span class="tag paid">Paid</span>', overdue: `<span class="tag none">${i.days_overdue} day${i.days_overdue === 1 ? "" : "s"} overdue</span>`, partial: '<span class="tag draft">Part paid</span>' })[i.payment_status] || "";
+const payTag = (i) => ({ paid: '<span class="tag paid">Paid</span>', overdue: `<span class="tag bad">${i.days_overdue} day${i.days_overdue === 1 ? "" : "s"} overdue</span>`, partial: '<span class="tag draft">Part paid</span>' })[i.payment_status] || "";
 $("#invViews").onclick = (ev) => { const v = ev.target.dataset.view; if (v) { invView = v; loadInvoices().catch(() => {}); } };
 $("#ivFilter").onchange = () => renderInvoices();
 async function loadInvoices() {
@@ -606,14 +634,14 @@ function renderInvoices() {
   const rows = INVS.filter((i) => !want || (want === "open" ? i.balance_cents > 0 : i.payment_status === want));
   $("#invRows").innerHTML = rows.map((i) => { const dr = i.status === "draft", open = i.balance_cents > 0; return `<tr class="${i.status === "void" ? "muted" : ""}">
     <td>${open && !i.disputed_cents ? `<input type="checkbox" data-pick="${i.id}" aria-label="Select invoice ${esc(i.number)}">` : ""}</td>
-    <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag none" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td>
+    <td>${dr ? '<span class="tag draft">Draft</span>' : esc(i.number)}${i.status === "void" ? ` <span class="tag bad" title="${esc(i.void_reason || "")}">VOID</span>` : ""}</td>
     <td>${esc(i.client_name)}${i.matter_name ? `<div class="muted small">${esc(i.matter_name)}${i.share_percent ? ` · ${i.share_percent}% share` : ""}</div>` : ""}</td>
     <td>${esc(i.period_start)} – ${esc(i.period_end)}</td><td class="num">${money(i.total_cents)}</td>
     <td class="num">${i.status !== "issued" ? "" : `${money(i.balance_cents)}<div>${payTag(i)}${i.disputed_cents ? ` <span class="tag draft">${i.disputed_cents >= i.balance_cents ? "In dispute" : money(i.disputed_cents) + " in dispute"}</span>` : ""}</div>`}</td>
-    <td class="num">${dr ? `<button data-draft="${i.id}">Review</button>` : `${i.status === "issued" ? `<button class="${open ? "" : "ghost"}" data-pay="${i.id}">${open ? "Payment" : "Payments"}</button> ` : ""}<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>
-      <a class="button ghost" href="/invoices/${i.id}.ledes">LEDES</a>
-      ${open ? `<button class="ghost" data-dispute="${i.id}">Dispute</button>` : ""}
-      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">Void</button>`}`}</td></tr>`; }).join("") || `<tr><td colspan="7" class="muted">${want ? "None." : "No invoices yet."}</td></tr>`;
+    <td class="num acts">${dr ? `<button data-draft="${i.id}">Review</button>` : `${i.status === "issued" ? `<button class="${open ? "" : "ghost"}" data-pay="${i.id}">${open ? "Payment" : "Payments"}</button>` : ""}<a class="button ghost" target="_blank" href="/invoices/${i.id}.html">View / PDF</a>${menu(`More for invoice ${i.number}`, `
+      <a class="button" href="/invoices/${i.id}.ledes">${ic("file-code")}LEDES</a>
+      ${open ? `<button data-dispute="${i.id}">${ic("message-square-warning")}Dispute</button>` : ""}
+      ${i.status === "void" ? "" : `<button class="danger" data-void="${i.id}">${ic("ban")}Void</button>`}`)}`}</td></tr>`; }).join("") || `<tr class="none"><td colspan="7"><div class="empty">${ic("receipt-text")}<p>${want ? "None." : "No invoices yet."}</p></div></td></tr>`;
   bulkBtn();
 }
 const picked = () => $$("[data-pick]:checked").map((x) => INVS.find((i) => i.id == x.dataset.pick));
@@ -654,13 +682,14 @@ $("#payList").onclick = async (ev) => {
 };
 
 // ---------- owed ----------
+const stat = (icon, label, value, sub = "", chart = "") => `<div class="tile"><div class="tile-top">${ic(icon)}${label}</div><b>${value}</b><div class="tile-sub">${sub}</div>${chart}</div>`;
 async function loadOwed() {
   const a = await api("/api/receivables");
-  $("#owedSummary").innerHTML = a.clients.length ? `<b>${money(a.balance_cents)}</b> owed · <b class="${a.overdue_cents ? "warn-text" : ""}">${money(a.overdue_cents)}</b> overdue${a.disputed_cents ? ` · ${money(a.disputed_cents)} in dispute` : ""}` : "";
+  $("#owedSummary").innerHTML = a.clients.length ? stat("wallet", "Owed", money(a.balance_cents), `${a.clients.length} client${a.clients.length === 1 ? "" : "s"}`) + stat("clock", "Overdue", money(a.overdue_cents), a.balance_cents ? `${Math.round(100 * a.overdue_cents / a.balance_cents)}% of what's owed` : "", a.balance_cents ? `<div class="bar" aria-hidden="true"><i style="width:${Math.min(100, 100 * a.overdue_cents / a.balance_cents)}%"></i></div>` : "") + (a.disputed_cents ? stat("message-square-warning", "In dispute", money(a.disputed_cents), "left out of reminders") : "") : "";
   $("#owedRows").innerHTML = a.clients.map((c) => `<tr><td>${esc(c.client_name)}<div class="muted small">${c.invoices} invoice${c.invoices === 1 ? "" : "s"}${c.disputed_cents ? ` · ${money(c.disputed_cents)} in dispute` : ""}${c.reminded_at ? ` · reminded ${new Date(c.reminded_at).toLocaleDateString()}` : ""}</div></td>
     ${a.buckets.map((b) => `<td class="num ${b !== "current" && c.buckets[b] ? "late" : ""}">${c.buckets[b] ? money(c.buckets[b]) : "–"}</td>`).join("")}<td class="num"><b>${money(c.balance_cents)}</b></td>
-    <td class="num"><a class="button ghost" target="_blank" href="/invoices/statement/${c.client_id}">Statement</a> ${c.to_chase_cents ? `<button data-rem="${c.client_id}">Reminder</button>` : ""}</td></tr>`).join("")
-    + (a.clients.length ? `<tr class="total"><td>All clients</td>${a.buckets.map((b) => `<td class="num">${a.totals[b] ? money(a.totals[b]) : "–"}</td>`).join("")}<td class="num">${money(a.balance_cents)}</td><td></td></tr>` : `<tr><td colspan="8" class="muted">Nothing is owed.</td></tr>`);
+    <td class="num acts"><a class="button ghost" target="_blank" href="/invoices/statement/${c.client_id}">Statement</a> ${c.to_chase_cents ? `<button data-rem="${c.client_id}">Reminder</button>` : ""}</td></tr>`).join("")
+    + (a.clients.length ? `<tr class="total"><td>All clients</td>${a.buckets.map((b) => `<td class="num">${a.totals[b] ? money(a.totals[b]) : "–"}</td>`).join("")}<td class="num">${money(a.balance_cents)}</td><td></td></tr>` : `<tr class="none"><td colspan="8"><div class="empty">${ic("circle-check")}<p>Nothing is owed.</p></div></td></tr>`);
 }
 let REM = null, REMDONE = null;
 $("#owedRows").onclick = async (ev) => {
@@ -695,7 +724,7 @@ async function loadDisputes() {
     <td>${d.kind === "rejected" ? "Whole bill sent back" : `${d.items.length} line${d.items.length === 1 ? "" : "s"} reduced`}<div class="muted small">${esc(d.kind === "rejected" ? DREASONS[d.reason] : [...new Set(d.items.map((x) => x.reason_label))].join(", "))} · ${esc(d.notice_date)}</div></td>
     <td class="num">${money(d.cut_cents)}</td><td class="num">${d.recovered_cents === null ? "–" : money(d.recovered_cents)}</td>
     <td>${d.status === "closed" ? `<span class="tag">${OUTCOMES[d.outcome]}</span>` : d.status === "appealed" ? `<span class="tag draft">Appealed ${esc(d.appealed_date)}</span>` : `<span class="tag none">To answer</span>${dueNote(d)}`}</td>
-    <td class="num"><button class="${d.status === "closed" ? "ghost" : ""}" data-disp="${d.id}" data-inv="${d.invoice_id}">Open</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">${v === "open" ? "No open disputes." : "None."}</td></tr>`;
+    <td class="num"><button class="ghost" data-disp="${d.id}" data-inv="${d.invoice_id}">Open</button></td></tr>`).join("") || `<tr class="none"><td colspan="6"><div class="empty">${ic("circle-check")}<p>${v === "open" ? "No open disputes." : "None."}</p></div></td></tr>`;
 }
 $("#dpRows").onclick = (ev) => { const b = ev.target.dataset; if (b.disp) showDispute(+b.disp, +b.inv).catch((err) => toast(err.message, 5000)); };
 async function showDispute(id, inv) { DISP = (await api("/api/disputes?invoice_id=" + inv)).disputes.find((d) => d.id === id); renderDispute(); if (!$("#dispDlg").open) $("#dispDlg").showModal(); }
@@ -716,7 +745,7 @@ async function openDispute(iid) {
       <p><b id="dnSum"></b></p></div>
     <div id="dnRej" class="hidden"><label>Why <select name="reason">${opts}</select></label></div>
     <label>Notes <textarea name="note" rows="2" maxlength="2000"></textarea></label>
-    <div class="actions"><button>Save</button></div></form>`;
+    <div class="actions"><button class="primary">Save</button></div></form>`;
   const f = $("#dispNew"), rows = () => $$("#dnLines tr").filter((t) => $('[data-f="on"]', t).checked);
   const sync = () => {
     const rej = f.kind.value === "rejected"; $("#dnLines").classList.toggle("hidden", rej); $("#dnRej").classList.toggle("hidden", !rej);
@@ -745,7 +774,7 @@ function renderDispute() {
       ${live ? `<textarea rows="2" data-f="resp" placeholder="Your answer (optional)" aria-label="Your answer">${esc(x.response || "")}</textarea>
         <label class="small">Client agreed to pay $ <input type="number" data-f="rec" min="0" step="0.01" max="${(x.amount_cents / 100).toFixed(2)}" value="0.00"></label>` : `${x.response ? `<div class="small">${esc(x.response)}</div>` : ""}<div class="small muted">Recovered ${money(x.recovered_cents || 0)}</div>`}</div>`).join("")}` : ""}
     ${live ? `<p id="dsSum" class="small"></p><div class="actions wrap"><button class="linkbtn plain" data-d="withdraw">Client withdrew it / recorded by mistake</button>
-      ${red ? `<button class="ghost" data-d="letter">Prepare appeal</button><button data-d="settle">Settle</button>` : `<button class="ghost" data-d="resubmitted">I sent it again as is</button><button data-d="rebill">Fix and rebill</button>`}</div>
+      ${red ? `<button class="ghost" data-d="letter">Prepare appeal</button><button class="primary" data-d="settle">Settle</button>` : `<button class="ghost" data-d="resubmitted">I sent it again as is</button><button class="primary" data-d="rebill">Fix and rebill</button>`}</div>
       ${red ? "" : '<p class="muted small">“Fix and rebill” voids this bill and puts the same work on a new draft, keeping your write-downs and wording, so you can correct it and issue it under a new number.</p>'}` : ""}`;
   dispSum();
 }
@@ -798,16 +827,18 @@ const pct = (v) => v === null ? "–" : v.toFixed(0) + "%", cash = (c) => c ? mo
 async function loadReports() {
   if ($("#rpRange").value !== "custom") rpDates();
   const q = new URLSearchParams({ start: $("#rpStart").value, end: $("#rpEnd").value, by: rpBy }), r = await api("/api/reports?" + q), p = r.period.totals, w = r.work, c = r.cuts;
-  const tile = (l, v, sub = "") => `<div class="tile"><div class="muted small">${l}</div><b>${v}</b><div class="muted small">${sub}</div></div>`;
+  const active = r.period.months.slice(Math.max(0, r.period.months.findIndex((m) => m.tenths || m.issued_cents || m.collected_cents || m.written_off_cents)));
+  // one bar a month from the same figures as the table below; a single month needs no chart
+  const bars = (key, show) => { const top = Math.max(...active.map((m) => m[key])); return active.length < 3 || !top ? "" : `<div class="bars-box"><div class="bars" aria-hidden="true">${active.map((m) => `<i class="${m[key] === top ? "top" : ""}" style="height:${m[key] ? Math.max(6, 100 * m[key] / top) : 0}%" title="${new Date(m.month + "-15T12:00").toLocaleDateString(undefined, { month: "long", year: "numeric" })}: ${show(m[key])}"></i>`).join("")}</div><small>${[active[0], active.at(-1)].map((m) => new Date(m.month + "-15T12:00").toLocaleDateString(undefined, { month: "short" })).join(" – ")}</small></div>`; };
   const line = (g, cls = "") => `<tr class="${cls}"><td>${esc(g.name)}${g.client_name ? `<div class="muted small">${esc(g.client_name)}</div>` : ""}</td><td class="num">${hrs(g.tenths)}${g.flat_tenths ? `<div class="muted small">${hrs(g.flat_tenths)} flat fee</div>` : ""}</td><td class="num">${cash(g.worked_cents)}</td><td class="num">${cash(g.unbilled_cents)}</td>
     <td class="num">${cash(g.written_down_cents)}</td><td class="num">${cash(g.billed_cents)}</td><td class="num">${pct(g.billed_percent)}</td><td class="num">${cash(g.client_cut_cents)}</td><td class="num">${cash(g.collected_cents)}</td><td class="num">${pct(g.collected_percent)}</td></tr>`;
-  $("#rpBody").innerHTML = `<div class="tiles">${tile("Hours worked", hrs(p.tenths))}${tile("Bills issued", money(p.issued_cents))}${tile("Money received", money(p.collected_cents))}${tile("Written off", money(p.written_off_cents), "after billing")}</div>
-    <div class="card"><div class="rp-head"><h3>What became of the time</h3><div class="seg" id="rpBy">${[["person", "People"], ["client", "Clients"], ["matter", "Matters"]].map(([k, v]) => `<button data-by="${k}" class="${rpBy === k ? "on" : ""}">${v}</button>`).join("")}</div><a class="button ghost" href="/api/reports.csv?${q}">Download CSV</a></div>
+  $("#rpBody").innerHTML = `<div class="tiles">${stat("clock", "Hours worked", hrs(p.tenths), "", bars("tenths", hrs))}${stat("receipt-text", "Bills issued", money(p.issued_cents), "", bars("issued_cents", money))}${stat("banknote", "Money received", money(p.collected_cents), "", bars("collected_cents", money))}${stat("ban", "Written off", money(p.written_off_cents), "after billing", bars("written_off_cents", money))}</div>
+    <div class="card"><div class="rp-head"><h3>What became of the time</h3><div class="seg" id="rpBy">${[["person", "People"], ["client", "Clients"], ["matter", "Matters"]].map(([k, v]) => `<button data-by="${k}" class="${rpBy === k ? "on" : ""}">${v}</button>`).join("")}</div><a class="button ghost" href="/api/reports.csv?${q}">${ic("download")}Download CSV</a></div>
       <p class="muted small">For time worked in this period, wherever it stands today. Expenses and flat fees aren't included.</p>
       <div class="scroll"><table class="grid rp"><thead><tr><th></th><th class="num">Hours</th><th class="num" title="Hours at their recorded rate">Value</th><th class="num">Not yet billed</th><th class="num" title="Reductions, no-charge time and discounts you gave before issuing">Written down</th><th class="num">Billed</th><th class="num" title="Billed, as a share of what that time was worth">Kept</th><th class="num" title="Cut by the client and not recovered">Client cuts</th><th class="num">Collected</th><th class="num" title="Collected, as a share of what was billed">Paid</th></tr></thead>
       <tbody>${w.rows.length ? w.rows.map((g) => line(g)).join("") + line(w.total, "total") : '<tr><td colspan="10" class="muted">No time in this period.</td></tr>'}</tbody></table></div>
       <p class="muted small"><b>Kept</b> is billed time against its value. <b>Paid</b> is money received against what was billed. Part payments are shared across a bill's lines.</p></div>
-    <div class="card"><h3>Month by month</h3><div class="scroll"><table class="grid"><thead><tr><th>Month</th><th class="num">Hours worked</th><th class="num">Bills issued</th><th class="num">Received</th><th class="num">Written off</th></tr></thead><tbody>${r.period.months.slice(Math.max(0, r.period.months.findIndex((m) => m.tenths || m.issued_cents || m.collected_cents || m.written_off_cents))).map((m) => `<tr><td>${new Date(m.month + "-15T12:00").toLocaleDateString(undefined, { month: "long", year: "numeric" })}</td><td class="num">${hrs(m.tenths)}</td><td class="num">${cash(m.issued_cents)}</td><td class="num">${cash(m.collected_cents)}</td><td class="num">${cash(m.written_off_cents)}</td></tr>`).join("")}</tbody></table></div>
+    <div class="card"><h3>Month by month</h3><div class="scroll"><table class="grid"><thead><tr><th>Month</th><th class="num">Hours worked</th><th class="num">Bills issued</th><th class="num">Received</th><th class="num">Written off</th></tr></thead><tbody>${active.map((m) => `<tr><td>${new Date(m.month + "-15T12:00").toLocaleDateString(undefined, { month: "long", year: "numeric" })}</td><td class="num">${hrs(m.tenths)}</td><td class="num">${cash(m.issued_cents)}</td><td class="num">${cash(m.collected_cents)}</td><td class="num">${cash(m.written_off_cents)}</td></tr>`).join("")}</tbody></table></div>
       <p class="muted small">By the date each thing happened, so money received may be for earlier bills.</p></div>
     <div class="card"><h3>Why clients cut bills</h3>${c.reasons.length || c.rejected_count ? `${c.reasons.length ? `<div class="scroll"><table class="grid"><thead><tr><th>Reason</th><th class="num">Lines</th><th class="num">Cut</th><th class="num">Recovered</th><th class="num">Written off</th><th class="num">Still open</th></tr></thead><tbody>${c.reasons.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${x.lines}</td><td class="num">${money(x.cut_cents)}</td><td class="num">${cash(x.recovered_cents)}</td><td class="num">${cash(x.written_off_cents)}</td><td class="num">${cash(x.pending_cents)}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${c.rejected_count ? `<p class="small">${c.rejected_count} bill${c.rejected_count === 1 ? " was" : "s were"} sent back whole: ${c.rejected.map((x) => `${esc(x.label)} (${x.bills})`).join(", ")}.</p>` : ""}` : '<p class="muted">No cuts or rejections recorded in this period.</p>'}</div>
@@ -824,9 +855,9 @@ async function openDraft(id) {
 function renderDraft() {
   const d = DRAFT, box = $("#draftBox"), iss = d.issues;
   box.classList.toggle("hidden", !d); if (!d) return;
-  box.innerHTML = `<div class="dlg-head"><h3>Draft bill: ${esc(d.client_name)}${d.matter_name ? ` · ${esc(d.matter_name)}` : ""}</h3><button class="icon" id="dfClose" aria-label="Close">✕</button></div>
+  box.innerHTML = `<div class="dlg-head"><h3>Draft bill: ${esc(d.client_name)}${d.matter_name ? ` · ${esc(d.matter_name)}` : ""}</h3><button class="icon" id="dfClose" aria-label="Close">${ic("x")}</button></div>
     <p class="muted small">${esc(d.period_start)} – ${esc(d.period_end)}. Changes here affect only the bill; the time as recorded is kept. The client sees billed hours, not hours worked.</p>
-    ${iss.count ? `<div class="issue-box">⚠ ${iss.count} problem${iss.count > 1 ? "s" : ""} with this client's billing rules${iss.mode === "block" ? ". Fix them, or give a reason when you issue the bill." : "."}</div>` : ""}
+    ${iss.count ? `<div class="issue-box">${ic("triangle-alert")}${iss.count} problem${iss.count > 1 ? "s" : ""} with this client's billing rules${iss.mode === "block" ? ". Fix them, or give a reason when you issue the bill." : "."}</div>` : ""}
     <div class="scroll"><table class="grid draft"><thead><tr><th>Date</th><th>By</th><th>Narrative on the bill</th><th class="num">Worked</th><th class="num">Bill</th><th>No charge</th><th class="num">Amount</th><th></th></tr></thead><tbody>
     ${d.lines.map((l) => `<tr data-line="${l.id}"><td>${esc(l.work_date)}${l.matter_name ? `<div class="muted small">${esc(l.matter_name)}</div>` : ""}</td><td>${esc(l.timekeeper.id || l.timekeeper.name)}</td>
       <td><textarea rows="2" data-f="narrative" aria-label="Narrative">${esc(l.narrative)}</textarea>${issueTags(iss.entries[l.id])}</td>
@@ -846,7 +877,7 @@ function renderDraft() {
       <div class="draft-total">Fees ${money(d.fees_cents)}${d.expenses_cents ? ` + expenses ${money(d.expenses_cents)}` : ""}${d.discount_cents ? ` − discount ${money(d.discount_cents)}` : ""}<strong>${money(d.total_cents)}</strong></div>
     </div>
     ${d.split.length ? `<div class="split-box"><b>Split between ${d.split.length} payers.</b> Issuing creates one invoice for each: ${d.split.map((p) => `${esc(p.client_name)} ${p.percent}% (${money(p.amount_cents)})`).join(" · ")}</div>` : ""}
-    <div class="actions"><button class="danger" id="dfDiscard">Discard draft</button><a class="button ghost" target="_blank" href="/invoices/${d.id}.html">Preview</a><button id="dfIssue">Issue bill</button></div>`;
+    <div class="actions"><button class="danger" id="dfDiscard">Discard draft</button><a class="button ghost" target="_blank" href="/invoices/${d.id}.html">Preview</a><button id="dfIssue" class="primary">Issue bill</button></div>`;
 }
 async function draftSave(body) {
   try { DRAFT = await api(`/api/invoices/${DRAFT.id}`, { method: "PATCH", body }); renderDraft(); loadInvoices(); return true; }
@@ -889,11 +920,11 @@ let expenses = [], EXP_CODES = {};
 async function loadExpenses() {
   const p = new URLSearchParams(); if ($("#xUnbilled").checked) p.set("unbilled", "true"); if ($("#expClient").value) p.set("client_id", $("#expClient").value);
   const r = await api("/api/expenses?" + p); expenses = r.expenses; EXP_CODES = r.codes;
-  $("#xSummary").textContent = `${expenses.length} expense${expenses.length === 1 ? "" : "s"} · ${money(expenses.reduce((a, x) => a + x.amount_cents, 0))}`;
-  $("#xRows").innerHTML = expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td>${esc(x.client_name)}${x.matter_name ? `<div class="muted small">${esc(x.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small">👤 ${esc(x.user_name || "—")}</div>` : ""}</td>
+  $("#xSummary").innerHTML = figs([[expenses.length, `expense${expenses.length === 1 ? "" : "s"}`], [money(expenses.reduce((a, x) => a + x.amount_cents, 0)), ""]]);
+  $("#xRows").innerHTML = expenses.map((x) => `<tr><td>${esc(x.expense_date)}</td><td>${esc(x.client_name)}${x.matter_name ? `<div class="muted small">${esc(x.matter_name)}</div>` : ""}${can("time.view_all") ? `<div class="muted small with-ic">${ic("user")}${esc(x.user_name || "—")}</div>` : ""}</td>
     <td>${esc(x.description)} <span class="muted small">${esc(x.category)} (${esc(x.code)})</span>${x.invoice_number ? ` <span class="tag ${x.billed ? "" : "draft"}">${x.billed ? "#" + esc(x.invoice_number) : "on a draft bill"}</span>` : ""}${issueTags(x.issues)}</td>
     <td class="num">${x.quantity === 1 ? "" : `${esc(x.quantity)} × ${money(x.unit_cents)}`}</td><td class="num">${money(x.amount_cents)}</td>
-    <td class="num">${x.invoice_id || !(x.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-xedit="${x.id}">Edit</button> <button class="linkbtn" data-xdel="${x.id}" aria-label="Delete">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No expenses here.</td></tr>`;
+    <td class="num acts">${x.invoice_id || !(x.user_id === ME.id || can("time.edit_all")) ? "" : `<button class="ghost" data-xedit="${x.id}">Edit</button><button class="icon" data-xdel="${x.id}" aria-label="Delete expense" title="Delete">${ic("trash-2")}</button>`}</td></tr>`).join("") || `<tr class="none"><td colspan="6"><div class="empty">${ic("wallet")}<p>No expenses here.</p></div></td></tr>`;
 }
 $("#xRows").addEventListener("click", async (ev) => {
   const { xedit, xdel } = ev.target.dataset;
@@ -934,11 +965,11 @@ async function loadMissed() {
   $("#mSummary").textContent = missed.length ? `${missed.length} to check · about ${hrs(r.tenths)} hours` : "";
   let day = "";
   $("#mList").innerHTML = missed.map((g, i) => `${g.date !== day ? `<h4 class="mday">${new Date((day = g.date) + "T12:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h4>` : ""}
-    <div class="card missed" data-i="${i}"><div class="mhead"><strong>${esc(g.subject)}</strong><span class="muted small">${g.kind === "meeting" ? `📅 ${new Date(g.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}–${new Date(g.end).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${g.to ? ` with ${esc(g.to)}` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged for this client that day` : ""}` : `✉ to ${esc(g.to)}${g.count > 1 ? ` · ${g.count} emails` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged on this conversation` : ""}`}</span></div>
+    <div class="card missed" data-i="${i}"><div class="mhead"><strong>${esc(g.subject)}</strong><span class="muted small with-ic">${g.kind === "meeting" ? `${ic("calendar")}${new Date(g.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}–${new Date(g.end).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${g.to ? ` with ${esc(g.to)}` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged for this client that day` : ""}` : `${ic("mail")}to ${esc(g.to)}${g.count > 1 ? ` · ${g.count} emails` : ""}${g.already_tenths ? ` · ${hrs(g.already_tenths)}h already logged on this conversation` : ""}`}</span></div>
       <div class="row"><select data-f="client" aria-label="Client">${clientOptions(g.client_id)}</select><select data-f="matter" aria-label="Matter"></select>
         <label class="muted small">Hours <input data-f="hours" type="number" step="0.1" min="0.1" max="24" value="${hrs(g.tenths)}"></label></div>
       <textarea data-f="narr" rows="2" aria-label="Narrative">${esc(g.narrative)}</textarea>
-      <div class="actions"><button class="ghost" data-a="skip">Not billable</button><button data-a="log">Log time</button></div></div>`).join("") || `<div class="card muted">Nothing missed. Everything found in this period is logged or marked not billable.</div>`;
+      <div class="actions"><button class="ghost" data-a="skip">Not billable</button><button data-a="log">Log time</button></div></div>`).join("") || `<div class="empty">${ic("circle-check")}<p>Nothing missed. Everything found in this period is logged or marked not billable.</p></div>`;
   $$(".missed").forEach((el) => fillMatters($('[data-f="matter"]', el), missed[el.dataset.i].client_id, false, missed[el.dataset.i].matter_id || ""));
 }
 $("#mList").addEventListener("change", (ev) => { if (ev.target.dataset.f === "client") fillMatters($('[data-f="matter"]', ev.target.closest(".missed")), ev.target.value); });
@@ -985,8 +1016,8 @@ async function loadTimers(render = true) {
 function renderTimers() {
   $("#timerList").innerHTML = TIMERS.map((t) => `<div class="timer" data-id="${t.id}">
     <div class="row"><span class="tclock ${t.running ? "on" : ""}" data-clock="${t.id}">${clock(elapsed(t))}</span>
-      <button class="ghost" data-t="${t.running ? "pause" : "start"}">${t.running ? "❚❚ Pause" : "▶ Resume"}</button><button class="linkbtn" data-t="discard">Discard</button></div>
-    ${t.running && elapsed(t) > 36000 ? '<div class="issue-line">⚠ Running for over 10 hours. Left on by mistake?</div>' : ""}
+      <button class="ghost" data-t="${t.running ? "pause" : "start"}">${t.running ? ic("pause") + "Pause" : ic("play") + "Resume"}</button><button class="linkbtn" data-t="discard">Discard</button></div>
+    ${t.running && elapsed(t) > 36000 ? '<div class="issue-line">' + ic("triangle-alert") + 'Running for over 10 hours. Left on by mistake?</div>' : ""}
     <div class="row"><select data-f="client" aria-label="Client">${clientOptions(t.client_id)}</select><select data-f="matter" aria-label="Matter"></select></div>
     <textarea data-f="note" rows="2" placeholder="What are you working on?" aria-label="Narrative">${esc(t.note)}</textarea>
     <div class="actions"><button data-t="save">Stop and log time</button></div></div>`).join("") || `<p class="muted">No timers. Start one now and choose the client when you're done; it keeps running if you close this window.</p>`;
@@ -1074,7 +1105,7 @@ async function loadSettings() {
       ${can("admin") ? `<div class="small muted" style="margin-bottom:6px">Change these under Mail setup → Firm mail rules.</div>` : ""}
       <div class="small muted">Example: a folder <code>Clients/Acme Logistics/Warehouse lease</code> tags its email to client “Acme Logistics”, matter “Warehouse lease”. Sub-folders inherit. Outlook folders nested under Inbox work too.</div>
     </div>` : ""}
-    <div class="card"><h2>AI ${a.enabled ? '<span class="ok-text small">● on</span>' : '<span class="muted small">off</span>'}</h2>${dl([
+    <div class="card"><h2>AI ${a.enabled ? '<span class="tag ok">on</span>' : '<span class="tag">off</span>'}</h2>${dl([
       ["Provider", esc(a.provider_label || a.provider || "none")], ["Model", esc(a.model || "—")],
       ["Redaction", a.redact ? "Email addresses, phone and account numbers masked before sending" : "Off"],
       ["Max text per call", esc(a.max_chars) + " characters"],
@@ -1137,7 +1168,7 @@ async function loadSettings() {
   initIntegrations();
   if (can("admin")) initCompliance().then(initUsers).then(initMailSetup).then(initBranding);
 }
-const LVL = { ok: ["✓", "ok-text"], warn: ["!", "warn-text"], critical: ["✕", "warn-text"], info: ["i", "muted"] };
+const LVL = { ok: [ic("check"), "ok-text"], warn: ["!", "warn-text"], critical: [ic("x"), "bad-text"], info: ["i", "muted"] };
 async function initCompliance() {
   const c = await api("/api/compliance");
   const p = c.policy, pv = c.preview;
@@ -1160,7 +1191,7 @@ async function initCompliance() {
         <span class="small muted">Runs automatically every day · last run ${esc(c.retention_last_run || "never")}</span></div>
       ${pv.billing_eligible.time_entries + pv.billing_eligible.invoices ? `<div class="ai-note">Billing records dated before ${esc(pv.billing_eligible.cutoff)} are past retention.
         They are never destroyed automatically. <button class="danger" id="retDestroy">Destroy permanently…</button></div>` : ""}
-      ${c.holds.length ? `<h3 class="small" style="margin:12px 0 4px">Legal holds</h3><ul class="small">${c.holds.map((h) => `<li>⚖ ${esc(h.name)} <span class="muted">— ${esc(h.reason || "")} (since ${esc((h.at || "").slice(0, 10))})</span></li>`).join("")}</ul>` : `<div class="small muted" style="margin-top:8px">No legal holds. Place one from the Clients tab.</div>`}
+      ${c.holds.length ? `<h3 class="small" style="margin:12px 0 4px">Legal holds</h3><ul class="small">${c.holds.map((h) => `<li class="with-ic">${ic("scale")}${esc(h.name)} <span class="muted">— ${esc(h.reason || "")} (since ${esc((h.at || "").slice(0, 10))})</span></li>`).join("")}</ul>` : `<div class="small muted" style="margin-top:8px">No legal holds. Place one from the Clients tab.</div>`}
     </div>
     <div class="card"><h2>Audit trail</h2>
       <div id="auditStatus" class="small"></div>
@@ -1333,12 +1364,12 @@ let calPoll = null;
 async function initCalendar() {
   clearTimeout(calPoll); const card = $("#calCard"); if (!card) return;
   const c = await api("/api/calendar"), ms = c.microsoft;
-  card.innerHTML = `<h2>My calendar ${c.connected ? '<span class="ok-text small">● connected</span>' : ""}</h2>
+  card.innerHTML = `<h2>My calendar ${c.connected ? '<span class="tag ok">connected</span>' : ""}</h2>
     <p class="small muted">Read-only, used to find client meetings with no time logged. Only past meetings from the last 90 days with people outside the firm, or that name a client, are kept. Private, declined and all-day items are skipped. Only you see them.</p>
     ${c.connected ? `<div>${esc({ microsoft: "Microsoft 365 / Outlook.com", google: "Google Calendar", ics: "Calendar link" }[c.kind])}${c.label && c.kind !== "microsoft" ? ` · ${esc(c.label)}` : ""} <span class="muted small">${c.last_run ? "checked " + new Date(c.last_run).toLocaleString() : ""}</span></div>
-      ${c.last_error ? `<div class="issue-line">⚠ ${esc(c.last_error)}</div>` : ""}<div class="row" style="margin-top:8px"><button class="ghost" id="calSync">Check now</button><button class="ghost" id="calOff">Disconnect</button></div>`
+      ${c.last_error ? `<div class="issue-line">${ic("triangle-alert")}${esc(c.last_error)}</div>` : ""}<div class="row" style="margin-top:8px"><button class="ghost" id="calSync">Check now</button><button class="ghost" id="calOff">Disconnect</button></div>`
     : ms.state === "pending" ? `<p>Open <a href="${esc(ms.verification_uri)}" target="_blank" rel="noopener">${esc(ms.verification_uri)}</a> and enter <code class="copyable">${esc(ms.user_code)}</code></p><p class="muted small">Waiting for you to finish signing in…</p>`
-    : `${ms.state === "error" ? `<div class="issue-line">⚠ ${esc(ms.error)}</div>` : ""}<div class="row">${ms.available ? '<button class="ghost" id="calMs">Connect Microsoft calendar</button>' : ""}${c.google.available ? '<button class="ghost" id="calG">Connect Google Calendar</button>' : ""}</div>
+    : `${ms.state === "error" ? `<div class="issue-line">${ic("triangle-alert")}${esc(ms.error)}</div>` : ""}<div class="row">${ms.available ? '<button class="ghost" id="calMs">Connect Microsoft calendar</button>' : ""}${c.google.available ? '<button class="ghost" id="calG">Connect Google Calendar</button>' : ""}</div>
       <form id="calLink" class="row" style="margin-top:8px"><input name="url" type="text" placeholder="Or paste a private calendar link (https://….ics)" autocomplete="off" required style="flex:1;min-width:220px"><button class="ghost">Connect link</button></form>
       <div class="small muted">Outlook: Settings → Calendar → Shared calendars → Publish, “Can view all details”, copy the ICS link. Google: calendar settings → “Secret address in iCal format”. Anyone with that link can read the calendar, so keep it private; Briefhour stores it encrypted.</div>`}`;
   const run = async (fn, busy) => { if (busy) busy.disabled = true; try { await fn(); } catch (err) { toast(err.message, 7000); } initCalendar().catch(() => {}); };
@@ -1455,7 +1486,7 @@ async function initMailSetup() {
       : key === "google" ? fs.find((f) => f.key === "GOOGLE_CLIENT_ID").is_set && fs.find((f) => f.key === "GOOGLE_CLIENT_SECRET").is_set : null;
     const sw = fs.find((f) => f.key.endsWith("_SIGNIN_ENABLED")), offered = sw ? sw.value === "1" : null;
     return `<form class="mail-sec" data-sec="${key}">
-      <h3>${MAIL_SECTIONS[key][0]} ${ready === null ? "" : offered === false ? '<span class="muted small">○ turned off</span>' : ready ? '<span class="ok-text small">● ready</span>' : '<span class="muted small">not set up</span>'}</h3>
+      <h3>${MAIL_SECTIONS[key][0]} ${ready === null ? "" : offered === false ? '<span class="tag">turned off</span>' : ready ? '<span class="tag ok">ready</span>' : '<span class="tag">not set up</span>'}</h3>
       <p class="small muted">${MAIL_SECTIONS[key][1]}</p>
       <div class="form-grid">${fs.map((f) => `<label>${esc(f.label)} ${src(f)}</label><div>${input(f)}<div class="small muted">${esc(f.help)}</div></div>`).join("")}
       ${key === "google" ? `<label>Redirect URI</label><div><code class="copyable">${esc(d.google_redirect_uri)}</code>
@@ -1509,16 +1540,16 @@ async function initUsers() {
       <td><select data-f="role">${roles}</select></td>
       <td><input data-f="timekeeper_id" value="${esc(u.timekeeper_id || "")}" size="5"></td>
       <td><select data-f="timekeeper_class"><option value="">—</option>${clsShort}</select></td>
-      <td><input data-f="rate" type="number" step="0.01" value="${u.rate_cents ? (u.rate_cents / 100).toFixed(2) : ""}" style="width:80px"></td>
+      <td><input data-f="rate" type="number" step="0.01" value="${u.rate_cents ? (u.rate_cents / 100).toFixed(2) : ""}" class="w80"></td>
       <td>${u.mfa_enabled ? `<span class="pill ok">2FA</span>` : `<span class="pill warn">no 2FA</span>`}${u.must_change_password ? ` <span class="pill">temp pw</span>` : ""}${u.locked ? ` <span class="pill warn">locked</span>` : ""}${u.active ? "" : ` <span class="pill">inactive</span>`}</td>
       <td>${u.mailbox.configured ? esc(u.mailbox.user) + (u.mailbox.last_error ? ` <span class="warn-text" title="${esc(u.mailbox.last_error)}">!</span>` : "") : `<span class="muted">—</span>`}</td>
       <td>${esc((u.last_login_at || "never").replace("T", " ").slice(0, 16))}</td>
-      <td class="num" style="white-space:nowrap">
-        <button class="ghost small" data-act="pw">Reset password</button>
-        ${u.mfa_enabled ? `<button class="ghost small" data-act="mfa">Reset 2FA</button>` : ""}
-        ${u.locked ? `<button class="ghost small" data-act="unlock">Unlock</button>` : ""}
-        <button class="ghost small" data-act="out">Sign out</button>
-        <button class="linkbtn" data-act="active">${u.active ? "Deactivate" : "Activate"}</button></td></tr>`).join("")}</table></div>
+      <td class="num acts">
+        ${u.locked ? `<button class="small" data-act="unlock">Unlock</button>` : ""}${menu(`More for ${u.name}`, `
+        <button data-act="pw">${ic("key-round")}Reset password</button>
+        ${u.mfa_enabled ? `<button data-act="mfa">${ic("shield-off")}Reset 2FA</button>` : ""}
+        <button data-act="out">${ic("log-out")}Sign out</button>
+        <button class="${u.active ? "danger" : ""}" data-act="active">${ic(u.active ? "user-x" : "user-check")}${u.active ? "Deactivate" : "Activate"}</button>`)}</td></tr>`).join("")}</table></div>
     <form id="userAdd" class="inline-form" style="margin-top:10px">
       <strong class="small">Add user</strong>
       <input name="name" placeholder="Full name" required><input name="email" type="email" placeholder="Email" required>
@@ -1664,9 +1695,9 @@ function applyRole() {
   $$("nav button").forEach((b) => b.classList.toggle("hidden", !vis[b.dataset.tab]));
   $("#syncBtn").classList.toggle("hidden", !can("inbox"));
   const chip = $("#userChip"), full = document.createElement("span"), short = document.createElement("span");
-  full.className = "uc-full"; full.textContent = `${ME.name} · ${ME.role_label}`;
+  full.className = "uc-full"; full.innerHTML = `<b>${esc(ME.name)}</b><span>${esc(ME.role_label)}</span>`;
   short.className = "uc-short"; short.textContent = (ME.timekeeper_id || ME.name.split(/\s+/).map((w) => w[0]).join("")).slice(0, 3).toUpperCase();
-  chip.replaceChildren(full, short); chip.setAttribute("aria-label", `My account: ${ME.name}, ${ME.role_label}`); chip.classList.remove("hidden");
+  chip.replaceChildren(short, full); chip.setAttribute("aria-label", `My account: ${ME.name}, ${ME.role_label}`); chip.classList.remove("hidden");
   $("#timerBtn").classList.toggle("hidden", !can("time.own"));
   $("#tUser").classList.toggle("hidden", !can("time.view_all"));
   $("#clientForm").classList.toggle("hidden", !can("clients.manage"));
