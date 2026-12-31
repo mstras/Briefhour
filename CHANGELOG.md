@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+A calmer interface. Nothing about how time, bills or data work has changed, and there is no database update.
+
+### Changed
+- The menu moved from the top to a sidebar, with your mail folders under it while the inbox is open
+- Each screen has one filled button. Less-used row actions (LEDES, Dispute, Void; Legal hold, Client data export, Erase;
+  password and two-factor resets) moved into a “…” menu at the end of the row
+- Bigger key figures on Reports, Owed, draft bills and client cards. Reports show a small bar for each month
+- Logging time shows a clock face that fills in tenths of an hour, and Save stays in view on long emails
+- Settings has a list of its sections on wide screens
+- One icon set instead of emoji, clearer status colors in light and dark, and time and expense lists that stack on phones
+- Fonts and icons are served by Briefhour itself, so no outside font service is contacted
+
 ## 0.5.5 — 2026-12-23
 
 Rejected and reduced bills, and reports for partners.
